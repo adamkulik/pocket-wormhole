@@ -148,10 +148,13 @@ class VanillaSectorLayout(
             if (e == null) continue
             e.isExit = true
             e.event = walker.get("FINISH_BEACON", level, rng)
+            // The last stand draws a random beacon's flag (unused here) before
+            // its events: drawn after them, every event lands one beacon off.
+            // Checked against a vanilla save (repair stations and a scout).
+            if (isLastStand) rng.next()
             generateEvents(walker.sectorEvents[sectorName].orEmpty(), level)
 
             if (isLastStand) {
-                rng.next() // a random beacon's flag, unused here
                 // The flagship: a beacon of the two right columns four to six
                 // beacons from the base, on the exit's remaining tries
                 var f: Beacon? = null
