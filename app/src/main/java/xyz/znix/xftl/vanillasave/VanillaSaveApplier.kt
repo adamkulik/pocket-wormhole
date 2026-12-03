@@ -25,6 +25,7 @@ object VanillaSaveApplier {
             if (vb.fleetPresence > 0) {
                 beacon.isOvertaken = true
             }
+            beacon.isUnderAttack = vb.underAttack && vb.fleetPresence == 0
 
             // Enemy-holding beacons store the event that spawns the ship.
             // Jumping to such a beacon re-runs the event, like vanilla

@@ -313,6 +313,8 @@ class GameMap private constructor(df: Datafile, private val eventManager: EventM
                 sector.bosses.add(FlagshipBoss(sector, game, flagshipBeacon))
                 break
             }
+
+            sector.setUpLastStandFleet(Random.Default)
         }
 
         return sector

@@ -168,8 +168,16 @@ class Beacon(
             if (value) {
                 hasStore = false
                 hasQuest = false
+                isUnderAttack = false
             }
         }
+
+    /**
+     * In the last stand, the rebel fleet marks the beacons it will take
+     * on the next turn (vanilla's under_attack). See
+     * [xyz.znix.xftl.game.InGameState.advanceFleet].
+     */
+    var isUnderAttack: Boolean = false
 
     private var actualEnvironment: AbstractEnvironment? = null
 
@@ -244,6 +252,8 @@ class Beacon(
         SaveUtil.addTagBoolIfTrue(elem, "isBase", isBase)
         SaveUtil.addTagBoolIfTrue(elem, "hasStore", hasStore)
         SaveUtil.addTagBoolIfTrue(elem, "hasQuest", hasQuest)
+        SaveUtil.addTagBoolIfTrue(elem, "overtaken", isOvertaken)
+        SaveUtil.addTagBoolIfTrue(elem, "underAttack", isUnderAttack)
 
         // Save the event by name - events are immutable and are
         // loaded from the game's XML, so we only need to uniquely
@@ -310,6 +320,8 @@ class Beacon(
             beacon.visited = SaveUtil.getAttrBool(elem, "visited")
             beacon.hasStore = SaveUtil.getOptionalTagBool(elem, "hasStore") ?: false
             beacon.hasQuest = SaveUtil.getOptionalTagBool(elem, "hasQuest") ?: false
+            beacon.isOvertaken = SaveUtil.getOptionalTagBool(elem, "overtaken") ?: false
+            beacon.isUnderAttack = SaveUtil.getOptionalTagBool(elem, "underAttack") ?: false
 
             // Load environment-specific data, if we've visited this beacon.
             val envName = elem.getAttributeValue("env")
