@@ -27,7 +27,7 @@ internal object VanillaProjectiles {
         val kind: Int, val position: ConstFPoint, val goal: ConstPoint, val speed: Int,
         val owner: Int, val space: Int, val destination: Int, val entryAngle: Int,
         val image: String, val explosion: String, val missed: Boolean, val damage: ShotDamage, val flak: Boolean,
-        val bomb: BombState? = null,
+        val bomb: BombState? = null, val beam: VanillaBeams.Sweep? = null,
     )
 
     data class BombState(val missed: Boolean, val fuseTicks: Int, val superShield: Boolean, val fadeRemaining: Float)
@@ -86,6 +86,7 @@ internal object VanillaProjectiles {
             val type = r.int()
             r.bool() // Target indicator.
             var bomb: BombState? = null
+            var beam: VanillaBeams.Sweep? = null
             when (kind) {
                 LASER -> repeat(2) { r.int() }
                 BOMB -> {
@@ -99,13 +100,13 @@ internal object VanillaProjectiles {
                         bomb = BombState(bombMissed, fuse, superShield, fade)
                     }
                 }
-                5 -> repeat(25) { r.int() }
+                VanillaBeams.TYPE -> beam = VanillaBeams.read(r)
                 6 -> repeat(12) { r.int() }
             }
             val flak = kind == LASER && type == FLAK_COLLISION_TYPE
-            val supported = kind == MISSILE || kind == LASER && type == 4 || flak || bomb != null
-            if (supported && !dead && !dying && !hit && !passed) {
-                add(Shot(kind, position, goal, speed, owner, space, destination, angle, image, explosion, missed, damage, flak, bomb))
+            val supported = kind == MISSILE || kind == LASER && type == 4 || flak || bomb != null || beam != null
+            if (supported && !dead && !dying && (beam != null || !hit && !passed)) {
+                add(Shot(kind, position, goal, speed, owner, space, destination, angle, image, explosion, missed, damage, flak, bomb, beam))
             }
         }
     }
@@ -134,6 +135,10 @@ internal object VanillaProjectiles {
             val owner = ships.getOrNull(shot.owner) ?: continue
             val space = ships.getOrNull(shot.space) ?: continue
             val target = ships.getOrNull(shot.destination) ?: continue
+            if (shot.beam != null) {
+                VanillaBeams.restore(shot, owner, target)
+                continue
+            }
             if (shot.bomb == null && (target == owner || shot.position.xf !in -800f..800f || shot.position.yf !in -800f..800f)) continue
             val room = target.rooms.firstOrNull { it.containsShipSpace(shot.goal) }
                 ?: (if (shot.flak) target.rooms.minByOrNull { it.pixelCentre.distToSq(shot.goal) } else null)
@@ -199,7 +204,8 @@ internal object VanillaProjectiles {
                 }
             }.map { space to it }
         }
-        w.int(shots.size)
+        val beams = VanillaBeams.active(ships)
+        w.int(shots.size + beams.size)
         for ((index, shot) in shots.withIndex()) {
             val (space, projectile) = shot
             when (projectile) {
@@ -207,6 +213,7 @@ internal object VanillaProjectiles {
                 is BombBlueprint.FiredBomb -> writeBomb(w, ships, projectile, index + 100)
             }
         }
+        beams.forEachIndexed { index, beam -> VanillaBeams.write(w, ships, beam, shots.size + index + 100) }
     }
 
     private fun writeShot(
@@ -259,7 +266,7 @@ internal object VanillaProjectiles {
         }
     }
 
-    private fun writeDamage(w: VanillaSaveByteWriter, damage: Damage, piercing: Int, owner: Int, id: Int) {
+    internal fun writeDamage(w: VanillaSaveByteWriter, damage: Damage, piercing: Int, owner: Int, id: Int) {
         w.int(damage.hullDamage); w.int(piercing)
         w.int(damage.fireChance / 10); w.int(damage.breachChance / 10)
         w.int(damage.ionDamage); w.int(damage.pureSysDamage); w.int(damage.pureCrewDamage / 15)

@@ -49,6 +49,12 @@ class BeamBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
         return BeamInstance(ship)
     }
 
+    internal data class ActiveSwipe(
+        val source: Ship, val aim: SelectedTarget.BeamAim, val origin: ConstPoint,
+        val progress: Float, val pixelsPerSecond: Float, val damage: Damage, val lastContact: IPoint?,
+        val hullDamageThroughShields: Int?,
+    )
+
     inner class BeamInstance(ship: Ship) : AbstractWeaponInstance(this, ship) {
         override val isFiring: Boolean get() = target != null && isPowered
         private val firingTime: Float get() = max(0f, attackTimer - preFireDuration)
@@ -68,6 +74,7 @@ class BeamBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
         // This is effectively a RoomPoint, but split up to make serialisation easier.
         private var lastPos = Point(INVALID_CELL_POS)
         private var lastRoomId: Int? = null
+        private var lastContact: IPoint? = null
 
         private val contact: FTLAnimation
 
@@ -258,7 +265,9 @@ class BeamBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
                 val tmp = Point(0, 0)
                 while (t < newFiringTime) {
                     // Check if we've potentially crossed into a new room
-                    tmp.set(pointAtTime(t))
+                    val sample = pointAtTime(t)
+                    lastContact = sample
+                    tmp.set(sample)
                     t += onePixelTime
                     targetShip.screenPosToShipPos(tmp)
 
@@ -360,6 +369,7 @@ class BeamBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
             // last one hit on the previous shot, no damage would be dealt.
             lastPos.set(INVALID_CELL_POS)
             lastRoomId = null
+            lastContact = null
 
             originPos.set(ConstPoint.ZERO)
         }
@@ -486,6 +496,40 @@ class BeamBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
             )
         }
 
+        internal fun activeSwipe(): ActiveSwipe? {
+            val aim = target?.takeIf { isBeamOn && !isOnDrone && it.length > 0 && firingTime < fireDuration }
+                ?: return null
+            return ActiveSwipe(ship, aim, ConstPoint(originPos), firingTime / fireDuration,
+                aim.length / fireDuration, computeDamage(), lastContact, computeDamageWithShields(aim.targetShip)?.hullDamage)
+        }
+
+        internal fun resumeSwipe(
+            aim: SelectedTarget.BeamAim, origin: IPoint, progress: Float, pixelsPerSecond: Float,
+            lastContact: IPoint?,
+        ) {
+            aim.updateHitRooms()
+            target = aim
+            originPos.set(origin)
+            fireDuration = aim.length / pixelsPerSecond
+            attackTimer = preFireDuration + progress * fireDuration
+
+            // The first sample must be at or beyond the saved contact. A fractional
+            // tip on a tile boundary can round back a pixel in pointAtTime.
+            if (lastContact != null) {
+                this.lastContact = ConstPoint(lastContact)
+                val contactCell = Point(lastContact)
+                aim.targetShip.screenPosToShipPos(contactCell)
+                val resumedCell = Point(pointAtTime(firingTime))
+                aim.targetShip.screenPosToShipPos(resumedCell)
+                if (resumedCell != contactCell) {
+                    attackTimer += min(2f / pixelsPerSecond, fireDuration - firingTime)
+                }
+                lastPos.set(contactCell)
+                lastRoomId = aim.targetShip.shipToRoomPos(lastPos)?.room?.id
+            }
+            aim.targetShip.inboundBeams.add(this)
+        }
+
         /**
          * Generate a beam swipe, as used by the drones and enemy ship AI.
          *
@@ -577,6 +621,7 @@ class BeamBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
             if (!(lastPos posEq INVALID_CELL_POS)) {
                 SaveUtil.addPoint(elem, "lastPos", lastPos)
             }
+            lastContact?.let { SaveUtil.addPoint(elem, "lastContact", it) }
             SaveUtil.addTagInt(elem, "lastRoomId", lastRoomId, null)
         }
 
@@ -586,6 +631,7 @@ class BeamBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
             attackTimer = SaveUtil.getOptionalTagFloat(elem, "attackTimer") ?: 0f
             firingChainCount = SaveUtil.getOptionalTagInt(elem, "firingChainCount") ?: 0
             fireDuration = SaveUtil.getOptionalTagFloat(elem, "fireDuration") ?: this@BeamBlueprint.fireDuration
+            superShieldReady = SaveUtil.getOptionalTagBool(elem, "superShieldReady") ?: false
 
             val targetElem = elem.getChild("target")
             if (targetElem != null) {
@@ -607,6 +653,7 @@ class BeamBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
             if (elem.getChild("lastPos") != null) {
                 lastPos.set(SaveUtil.getPoint(elem, "lastPos"))
             }
+            lastContact = elem.getChild("lastContact")?.let { ConstPoint(SaveUtil.getPoint(elem, "lastContact")) }
             lastRoomId = SaveUtil.getOptionalTagInt(elem, "lastRoomId")
         }
     }
