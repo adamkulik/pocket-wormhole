@@ -1322,13 +1322,19 @@ abstract class AbstractCrew(
                         else -> Direction.UP
                     }
 
-                    // When attacking the door, face towards the middle of the door.
-                    // Since crew are distributed across the face of the door randomly,
-                    // this means a group is all facing towards the same point.
-                    currentAction == Action.ATTACKING_DOOR -> Direction.bestFit(
-                        pixelPositionCentre,
-                        doorToAttack?.pixelCentre ?: ConstPoint.ZERO // Null while deserialising
-                    )
+                    // When attacking the door, face it straight on. Crew are spread
+                    // along the face of the door, so aiming at its middle would turn
+                    // those near the ends diagonally, which shows a sideways sprite.
+                    currentAction == Action.ATTACKING_DOOR -> {
+                        val door = doorToAttack
+                        when {
+                            door == null -> Direction.UP // Null while deserialising
+                            door.isVertical && pixelPositionCentre.x < door.pixelCentre.x -> Direction.RIGHT
+                            door.isVertical -> Direction.LEFT
+                            pixelPositionCentre.y < door.pixelCentre.y -> Direction.DOWN
+                            else -> Direction.UP
+                        }
+                    }
 
                     // If two parties are in the same cell, the crewmember stands
                     // at the top and the intruder stands at the bottom.
