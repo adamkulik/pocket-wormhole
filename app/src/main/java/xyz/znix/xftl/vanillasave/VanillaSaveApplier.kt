@@ -22,9 +22,9 @@ object VanillaSaveApplier {
             val beacon: Beacon = sector.beacons.getOrNull(index) ?: break
 
             beacon.visited = vb.visitCount > 0
-            if (vb.fleetPresence > 0) {
-                beacon.isOvertaken = true
-            }
+            // Set both ways: a new last stand starts with fleet beacons of its own.
+            beacon.isOvertaken = vb.fleetPresence > 0
+            beacon.isUnderAttack = vb.underAttack && vb.fleetPresence == 0
 
             // Enemy-holding beacons store the event that spawns the ship.
             // Jumping to such a beacon re-runs the event, like vanilla

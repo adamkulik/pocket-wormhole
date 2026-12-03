@@ -338,7 +338,9 @@ class JumpWindow(val game: InGameState, showSectorMap: () -> Unit, val jump: (Be
 
             // Draw the flashing background if this beacon
             // will be overtaken after this jump.
-            val willBeOvertaken = beacon.pos.distToSq(nextFleetPos) < Sector.DANGER_ZONE_RADIUS_SQUARED
+            // In the last stand the fleet marks its targets instead.
+            val willBeOvertaken = if (sector.isLastStand) beacon.isUnderAttack
+            else beacon.pos.distToSq(nextFleetPos) < Sector.DANGER_ZONE_RADIUS_SQUARED
             if (willBeOvertaken && beacon.state != Beacon.State.OVERTAKEN) {
                 val baseTimer = (System.nanoTime() - flashTimerBase) / 1000000000f
                 val flashTimer = (baseTimer + beacon.overtakeFlashAnimationOffset).rem(2)

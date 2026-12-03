@@ -247,6 +247,37 @@ class Sector {
         // The flagship is set up by GameMap.generateSector
     }
 
+    /**
+     * Mark the beacons the rebel fleet takes in the last stand's next turn.
+     *
+     * Vanilla marks one beacon a turn at first and two once the fleet holds
+     * six or more, picked at random from those it doesn't hold yet, except
+     * the federation base. The player's own beacon can be picked.
+     */
+    fun markLastStandTargets(rand: Random) {
+        val held = beacons.count { it.isOvertaken }
+        val count = if (held < LAST_STAND_TWO_TARGETS_AT) 1 else 2
+        val candidates = beacons.filter { !it.isOvertaken && !it.isUnderAttack && !it.isBase }.toMutableList()
+        repeat(count) {
+            if (candidates.isEmpty()) return
+            candidates.removeAt(rand.nextInt(candidates.size)).isUnderAttack = true
+        }
+    }
+
+    /**
+     * Set up the fleet when the last stand is generated: vanilla starts it
+     * holding two beacons, and marks the first one to take.
+     */
+    fun setUpLastStandFleet(rand: Random) {
+        val flagship = bosses.firstOrNull()?.beacon
+        val candidates = beacons.filter { !it.isBase && it != startBeacon && it != flagship }.toMutableList()
+        repeat(LAST_STAND_START_HELD) {
+            if (candidates.isEmpty()) return@repeat
+            candidates.removeAt(rand.nextInt(candidates.size)).isOvertaken = true
+        }
+        markLastStandTargets(rand)
+    }
+
     fun getFleetAdvanceFor(beacon: Beacon): Int {
         val isNebula = beacon.environmentType.isNebula
 
@@ -383,6 +414,8 @@ class Sector {
         SaveUtil.addAttrRef(elem, "sectorInfo", refs, info)
 
         SaveUtil.addAttrInt(elem, "fleetAdvanceModifier", fleetAdvanceModifier)
+        // Beacons save whether the fleet holds them; older saves didn't.
+        SaveUtil.addAttrBool(elem, "fleetSaved", true)
         SaveUtil.addAttrBool(elem, "mapRevealed", mapRevealed)
         SaveUtil.addPoint(elem, "dangerZoneCentre", dangerZoneCentre)
 
@@ -495,6 +528,15 @@ class Sector {
             beacon.bindSector(this, neighbours)
         }
 
+        // Saves from before the fleet state was stored: rebuild it from the
+        // danger zone, which is all that decides it outside the last stand.
+        if (elem.getAttributeValue("fleetSaved") == null && !isLastStand) {
+            for (beacon in beacons) {
+                if (beacon.pos.distToSq(dangerZoneCentre) <= DANGER_ZONE_RADIUS_SQUARED)
+                    beacon.isOvertaken = true
+            }
+        }
+
         beaconRefs.switchToResolveMode()
         startBeacon = SaveUtil.getAttrRefImmediate(elem, "startBeacon", beaconRefs, Beacon::class.java)!!
         finishBeacon = SaveUtil.getAttrRefImmediate(elem, "finishBeacon", beaconRefs, Beacon::class.java)!!
@@ -514,6 +556,9 @@ class Sector {
         val CELL_SIZE = ConstPoint(110, 110)
         const val PADDING = 10
         const val CONNECTION_DISTANCE = 165
+
+        const val LAST_STAND_START_HELD = 2
+        const val LAST_STAND_TWO_TARGETS_AT = 6
 
         const val DANGER_ZONE_RADIUS = 767
         const val DANGER_ZONE_RADIUS_SQUARED = DANGER_ZONE_RADIUS * DANGER_ZONE_RADIUS
