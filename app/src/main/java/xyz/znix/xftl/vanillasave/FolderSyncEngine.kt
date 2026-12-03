@@ -39,7 +39,9 @@ class FolderSyncEngine(private val journal: Path, private val folderId: String, 
     }
 
     fun saved(bytes: ByteArray) {
-        pending = bytes.copyOf()
+        // Re-reading an unchanged save (e.g. on resume) is not a local change,
+        // and must not turn a later PC save into a conflict.
+        pending = if (hash(bytes) == baseline) null else bytes.copyOf()
         ended = false
         persist()
     }
