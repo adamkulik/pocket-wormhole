@@ -54,7 +54,9 @@ class Updater(private val activity: Activity) : PlatformSpecific.Updates {
     private val busy = AtomicBoolean(false)
     private var receiverRegistered = false
 
-    private class Release(val tag: String, val apkUrl: String, val size: Long, val sha256: String?)
+    private class Release(
+        val tag: String, val apkUrl: String, val size: Long, val sha256: String?, val whatsNew: String?
+    )
 
     /** Called once the game is started. */
     fun checkOnStart() {
@@ -102,6 +104,7 @@ class Updater(private val activity: Activity) : PlatformSpecific.Updates {
             .setTitle("Update available")
             .setMessage(
                 "Pocket Wormhole+ $version is available (you have $current).\n\n" +
+                        (release.whatsNew?.let { "What's new:\n$it\n\n" } ?: "") +
                         "Your saves and settings are kept."
             )
             .setPositiveButton("Update") { _, _ -> download(release) }
@@ -127,7 +130,10 @@ class Updater(private val activity: Activity) : PlatformSpecific.Updates {
                 if (!asset.getString("name").endsWith(".apk", ignoreCase = true)) continue
                 val digest = asset.optString("digest", "")
                 val sha256 = if (digest.startsWith("sha256:")) digest.substring(7).lowercase() else null
-                return Release(tag, asset.getString("browser_download_url"), asset.getLong("size"), sha256)
+                return Release(
+                    tag, asset.getString("browser_download_url"), asset.getLong("size"), sha256,
+                    whatsNew(json.optString("body", ""))
+                )
             }
             return null
         } finally {
@@ -372,6 +378,23 @@ class Updater(private val activity: Activity) : PlatformSpecific.Updates {
             }
             return false
         }
+
+        /**
+         * A short "what's new" for the update dialog, from the release notes:
+         * the text of a `<!-- whats-new ... -->` comment (hidden on GitHub), or
+         * else the bold leads of the notes' bullet points.
+         */
+        fun whatsNew(body: String): String? {
+            Regex("<!--\\s*whats-new\\s*(.*?)-->", RegexOption.DOT_MATCHES_ALL).find(body)?.let {
+                return it.groupValues[1].trim().take(MAX_WHATS_NEW).ifEmpty { null }
+            }
+            val leads = Regex("^\\s*[-*]\\s+\\*\\*(.+?)\\*\\*", RegexOption.MULTILINE).findAll(body)
+                .map { "• " + it.groupValues[1].trim().trimEnd(':', '.') }
+                .take(6).toList()
+            return leads.joinToString("\n").take(MAX_WHATS_NEW).ifEmpty { null }
+        }
+
+        private const val MAX_WHATS_NEW = 600
 
         private fun numbers(s: String): List<Long> =
             Regex("\\d+").findAll(s).map { it.value.toLongOrNull() ?: 0 }.toList()
