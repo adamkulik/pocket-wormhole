@@ -13,8 +13,8 @@ android {
         minSdk = 26
         targetSdk = 34
         // Upstream's versionCode * 100 + the Plus release on top of it.
-        versionCode = 1237
-        versionName = "0.2.7-plus.37"
+        versionCode = 1238
+        versionName = "0.2.7-plus.38"
     }
 
     // Release signing is opt-in via Gradle properties (kept out of the repo):
