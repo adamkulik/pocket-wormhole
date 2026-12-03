@@ -829,7 +829,7 @@ object VanillaSaveWriter {
         }
 
         w.int(if (beacon.isOvertaken) 1 else 0) // fleet_presence
-        w.bool(false) // under_attack
+        w.bool(beacon.isUnderAttack) // under_attack
 
         w.bool(beacon.hasStore)
         if (beacon.hasStore) {

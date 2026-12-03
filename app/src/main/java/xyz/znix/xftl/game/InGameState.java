@@ -3445,12 +3445,30 @@ public class InGameState extends MainGame.GameState {
     private void advanceFleetLastStand() {
         Sector sector = currentBeacon.getSector();
 
-        // TODO implement fleet advance, capturing two beacons
+        // Measured against FTL 1.6.14 saves, turn by turn (jumps and waits):
+        // the beacons marked last turn fall to the fleet, as does the beacon
+        // the flagship jumps to (but never the federation base), and then
+        // new beacons are marked for the next turn.
+        for (Beacon beacon : sector.getBeacons()) {
+            if (beacon.isUnderAttack())
+                beacon.setOvertaken(true);
+        }
 
         // Make the flagship jump
         for (BossManager boss : sector.getBosses()) {
             boss.advanceFleet();
+
+            Beacon bossBeacon = boss.getBeacon();
+            if (bossBeacon != null && !bossBeacon.isBase())
+                bossBeacon.setOvertaken(true);
         }
+
+        // The danger zone keeps moving as in other sectors (vanilla saves
+        // and draws it), but here it doesn't take any beacons by itself.
+        Point dangerZone = sector.getDangerZoneCentre();
+        dangerZone.setX(dangerZone.getX() + sector.getFleetAdvanceFor(currentBeacon));
+
+        sector.markLastStandTargets(Random.Default);
     }
 
     /**

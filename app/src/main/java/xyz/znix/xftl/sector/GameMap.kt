@@ -315,6 +315,7 @@ class GameMap private constructor(df: Datafile, private val eventManager: EventM
         layout.flagship?.let { f ->
             sector.bosses.add(FlagshipBoss(sector, game, sector.beacons[layout.beacons.indexOf(f)]))
         }
+        if (sector.isLastStand) sector.setUpLastStandFleet(Random.Default)
         for ((i, b) in layout.questBeacons) {
             val beacon = sector.beacons[layout.beacons.indexOf(b)]
             beacon.hasQuest = true
