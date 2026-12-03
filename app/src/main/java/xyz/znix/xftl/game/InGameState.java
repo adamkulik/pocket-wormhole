@@ -40,6 +40,7 @@ import xyz.znix.xftl.weapons.Damage;
 import xyz.znix.xftl.vanillasave.VanillaSaveData;
 import xyz.znix.xftl.vanillasave.VanillaSaveApplier;
 import xyz.znix.xftl.vanillasave.VanillaSaveFormat;
+import xyz.znix.xftl.vanillasave.VanillaProjectiles;
 import kotlin.Triple;
 
 import java.io.IOException;
@@ -480,6 +481,7 @@ public class InGameState extends MainGame.GameState {
         restoreVanillaDrones(player, data.getShip());
         if (enemy != null && data.getNearbyShip() != null) {
             restoreVanillaDrones(enemy, data.getNearbyShip());
+            VanillaProjectiles.restore(data, player, enemy);
             restoreVanillaProbe(player, data.getShip(), enemy);
             restoreVanillaProbe(enemy, data.getNearbyShip(), player);
             restoreVanillaMindControl(player, data.getShip(), enemy, data.getNearbyShip(), player);
@@ -573,10 +575,10 @@ public class InGameState extends MainGame.GameState {
         }
     }
 
-    /** A landed hacking probe goes back on the system it was hacking. */
+    /** Restore the probe en route or on the system it was hacking. */
     private static void restoreVanillaProbe(Ship owner, VanillaSaveData.ShipData vs, Ship target) {
         VanillaSaveData.HackingState state = vs.getHacking();
-        if (state == null || owner.getHacking() == null || !state.getProbeLanded()) {
+        if (state == null || owner.getHacking() == null || (!state.getProbeLanded() && !state.isFlying())) {
             return;
         }
         List<kotlin.Pair<String, String>> slots = VanillaSaveFormat.INSTANCE.getSYSTEM_SLOTS();
@@ -586,6 +588,12 @@ public class InGameState extends MainGame.GameState {
         String name = slots.get(state.getTargetSystem()).getFirst();
         for (AbstractSystem system : target.getSystems()) {
             if (system.getBlueprint().getName().equals(name) && system.getRoom() != null) {
+                if (state.isFlying()) {
+                    int targetSpace = target == target.getSys().getPlayer() ? 0 : 1;
+                    owner.getHacking().restoreFlyingProbe(system.getRoom(), state.getFlightSpace() == targetSpace,
+                            state.getFlightPosition(), state.getAttachPosition());
+                    return;
+                }
                 // (0: no pulse yet on this probe, vanilla doesn't start one from it)
                 boolean running = state.getPulseTicks() > 0 && state.getPulseTicks() < state.getPulseGoalTicks();
                 float left = (state.getPulseGoalTicks() - state.getPulseTicks()) / VanillaSaveFormat.TICKS_PER_SECOND;

@@ -211,7 +211,8 @@ object VanillaSaveWriter {
         w.raw(tail.copyOfRange(afterFlag + 8, afterFlag + 16))
         w.bool(hazard == Beacon.EnvironmentType.ASTEROID)
         if (hazard == Beacon.EnvironmentType.ASTEROID) repeat(5) { w.int(0) }
-        w.raw(tail.copyOfRange(afterFlag + 20, tail.size))
+        w.raw(tail.copyOfRange(afterFlag + 20, tail.size - 4)) // Hazard timers.
+        VanillaProjectiles.write(w, player, nearby)
         writeExtendedShipInfo(w, game, player)
         if (nearby != null) writeExtendedShipInfo(w, game, nearby)
         val suffix = VanillaSaveFormat.TAIL_SUFFIX
@@ -536,22 +537,24 @@ object VanillaSaveWriter {
         // Hacking: target + timing fields + a hacking pod.
         val hacking = ship.systems.firstOrNull { it is Hacking } as Hacking?
         if (hacking != null && hacking.energyLevels > 0) {
-            // A landed probe: the system it's on, and the pulse's time and
-            // goal (past the goal when no pulse is running). Where the probe
-            // sits isn't kept: vanilla puts it back on the system.
-            val targetSystem = hacking.landedTarget?.system?.blueprint?.name
+            val flight = hacking.flyingProbe()
+            val targetSystem = (hacking.landedTarget ?: flight?.target)?.system?.blueprint?.name
             val targetId = VanillaSaveFormat.SYSTEM_SLOTS.indexOfFirst { it.first == targetSystem }
-            val landed = targetId != -1
+            val launched = targetId != -1
             val goal = (hacking.pulseDuration * VanillaSaveFormat.TICKS_PER_SECOND).toInt()
             val pulse = hacking.pulseRemaining
             w.int(targetId) // -1 for none
-            w.bool(landed)
-            w.bool(landed)
-            w.bool(landed)
+            w.bool(launched)
+            w.bool(launched) // Pod visible.
+            w.bool(launched)
             w.int(if (pulse != null) (goal - pulse * VanillaSaveFormat.TICKS_PER_SECOND).toInt().coerceAtLeast(1) else goal)
             w.int(goal)
             w.bool(false)
-            writeDronePod(w, DroneBlueprint.DroneType.HACKING)
+            if (launched && flight != null) {
+                writeFlyingHackingPod(w, flight, if (ship == game.player) 0 else 1)
+            } else {
+                writeDronePod(w, DroneBlueprint.DroneType.HACKING)
+            }
         }
 
         // Mind control: the time since it took hold and how long it lasts
@@ -590,6 +593,37 @@ object VanillaSaveWriter {
 
         // Standalone (system-less) drones: none.
         w.int(0)
+    }
+
+    private fun writeFlyingHackingPod(w: VanillaSaveByteWriter, flight: Hacking.FlyingProbe, owner: Int) {
+        val destination = 1 - owner
+        val position = flight.position
+        val approach = flight.approach
+        val attach = flight.attach
+        // Vanilla holds the probe just outside the hull, twenty pixels before attachment.
+        val goalX = if (flight.incoming) attach.x + approach.x * 20 else position.x
+        val goalY = if (flight.incoming) attach.y + approach.y * 20 else -1000
+        w.int(0) // Death timer.
+        w.int(if (flight.incoming) destination else owner)
+        w.int(destination)
+        repeat(2) {
+            w.int((position.xf * 1000).roundToInt())
+            w.int((position.yf * 1000).roundToInt())
+        }
+        w.int(goalX * 1000); w.int(goalY * 1000)
+        repeat(6) { w.int(Int.MIN_VALUE) } // Unset waypoints.
+        w.int(500) // Buildup timer, in ticks.
+        repeat(3) { w.int(0) }
+        val angle = if (flight.incoming) (approach.opposite.angle - 90) * 1000 else -90000
+        w.int(angle)
+        w.int(Int.MAX_VALUE) // Hops to live.
+        repeat(3) { w.int(0) }
+        w.int(-1000)
+        repeat(4) { w.int(0) }
+        repeat(7) { w.int(0) } // Death animation.
+        w.int(attach.x * 1000); w.int(attach.y * 1000)
+        w.bool(false); w.bool(false) // Arrived and finished setup.
+        repeat(14) { w.int(0) } // Landing and extension animations.
     }
 
     /** A drone pod: transient flight state, written as inert defaults. */

@@ -45,6 +45,8 @@ abstract class AbstractProjectile(
      */
     protected var dead: Boolean = false
 
+    internal val isInFlight: Boolean get() = !dead && !hasReachedTarget
+
     // Helper for maths
     val Float.squared get() = this * this
 
@@ -162,6 +164,10 @@ abstract class AbstractProjectile(
             hasReachedTarget = true
             return true
         }
+        if (distance == 0f) {
+            vel.set(0f, 0f)
+            return false
+        }
 
         // Find the unit-vector of the direction we have to travel in.
         val unitX = deltaX / distance
@@ -241,6 +247,18 @@ abstract class AbstractProjectile(
 
     private fun setRotationFromTarget() {
         rotation = atan2(targetPos.y - pos.yf, targetPos.x - pos.xf)
+    }
+
+    internal fun restoreInFlightPath(initialPos: FPoint, goal: IPoint, space: Ship) {
+        pos.set(initialPos)
+        targetPos = goal
+        setRotationFromTarget()
+        if (space == targetShip) {
+            val x = (pos.xf - space.shieldOrigin.x) / space.shieldHalfSize.x
+            val y = (pos.yf - space.shieldOrigin.y) / space.shieldHalfSize.y
+            hasPassedShields = x * x + y * y < 1f
+        }
+        vel.set(cos(rotation) * speed, sin(rotation) * speed)
     }
 
     override fun isSaveable(refs: ObjectRefs): Boolean {
@@ -323,6 +341,12 @@ abstract class AbstractWeaponProjectile(val type: AbstractWeaponBlueprint, val t
     private val defaultMissSound = target.ship.sys.sounds.getSample("miss")
 
     private var missed: Boolean? = null
+
+    internal val isKnownMiss: Boolean get() = missed == true
+
+    internal fun restoreMiss() {
+        missed = true
+    }
 
     // Used by defence drones.
     var firedByDrone: Boolean = false
