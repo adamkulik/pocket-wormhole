@@ -20,6 +20,11 @@ class Artillery(blueprint: SystemBlueprint) : MainSystem(blueprint) {
 
     private lateinit var weapon: AbstractWeaponInstance
 
+    internal val poweredBeam: BeamBlueprint.BeamInstance?
+        get() = if (powerSupplied > 0) weapon as? BeamBlueprint.BeamInstance else null
+
+    internal val beamMountPosition get() = hardpoint.position
+
     // Charging appears to work in vanilla based on preserving your charge
     // progress fraction while changing power. This means that if you charge
     // the bar to half way on one power then finish it on four power, it's
