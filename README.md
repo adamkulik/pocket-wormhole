@@ -267,9 +267,10 @@ What carries over, in both directions:
   crew and AI state, and the last stand's flagship with its position and stage,
   and its guns with their charge
 - A ship that's still at the beacon, friendly ships too
-- The weapons' charge, crew waiting in the clonebay, drones that are on (they
-  launch again, without using a part) and a hacking probe that has landed,
-  yours or the enemy's, with its pulse
+- The weapons' charge, crew waiting in the clonebay and drones that are on
+  (they launch again without using a part)
+- Lasers, ion shots and missiles already in flight, plus hacking probes on
+  either side, in flight or attached with their pulse
 - Crew on the other ship: your boarders and the enemy's, where they stand
 - Stunned crew with the time left, mind-controlled crew with the time left
   and who controls them, and damaged doors
@@ -281,9 +282,9 @@ What carries over, in both directions:
 >   can't be loaded it says so and you stay in the current run.
 > - **Install the same mods on both sides.** A save made with a mod you don't
 >   have (or the other way round) may not load.
-> - **Moments in a fight don't carry over**: projectiles in the air are dropped,
->   and so is a hacking probe that hasn't landed yet. Drones start their flight
->   again.
+> - **Combat transfer limits.** Ongoing beam sweeps, bombs,
+>   flak, hazard projectiles and the remaining shots in a burst are omitted.
+>   Drones start their flight again.
 > - **An open event doesn't carry over with its choices.** FTL shows the
 >   event's text again when it loads the save.
 > - **Exports from Pocket Wormhole v0.2.4 or older are broken** and will

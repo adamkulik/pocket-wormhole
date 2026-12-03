@@ -1,6 +1,7 @@
 package xyz.znix.xftl.vanillasave
 
 import xyz.znix.xftl.game.Difficulty
+import xyz.znix.xftl.math.ConstFPoint
 import xyz.znix.xftl.weapons.DroneBlueprint
 
 /** A parsed vanilla continue.sav (format 11). */
@@ -58,6 +59,7 @@ class VanillaSaveData {
      */
     var nearbyShip: ShipData? = null
     var nearbyShipIsFlagship: Boolean = false
+    internal var projectiles: List<VanillaProjectiles.Shot> = emptyList()
 
     // The current beacon's hazards
     var redGiant: Boolean = false
@@ -192,6 +194,10 @@ class VanillaSaveData {
         var pulseTicks: Int = 0
         var pulseGoalTicks: Int = 0
         var noProbe: Boolean = false
+        var flightSpace: Int = -1
+        var flightPosition = ConstFPoint(0f, 0f)
+        var attachPosition = ConstFPoint(0f, 0f)
+        var isFlying: Boolean = false
     }
 
     class VanillaDrone {
@@ -417,8 +423,7 @@ object VanillaSaveParser {
 
         if (r.bool()) readNearbyShipItself(r, out, layoutFor, artilleryOf)
 
-        // The environment, the projectiles in flight, then each ship's
-        // extended info: as far as it's modelled (the weapons' charge).
+        // The environment, the projectiles in flight, then each ship's extended info.
         try {
             out.redGiant = r.bool()
             out.pulsar = r.bool()
@@ -427,7 +432,7 @@ object VanillaSaveParser {
             out.asteroids = r.bool()
             if (out.asteroids) repeat(5) { r.int() } // asteroid field
             repeat(3) { r.int() } // solar flare fade, havoc, PDS ticks
-            skipProjectiles(r)
+            out.projectiles = VanillaProjectiles.read(r)
             if (!readExtendedShipInfo(r, out.ship, droneTypeOf)) return
             out.nearbyShip?.let { readExtendedShipInfo(r, it, droneTypeOf) }
         } catch (e: Exception) {
@@ -447,16 +452,17 @@ object VanillaSaveParser {
             skipDronePod(r, droneTypeOf(drone.name) ?: return false)
         }
         if ((ship.systems["hacking"]?.capacity ?: 0) > 0) {
+            trace?.invoke(r.pos, "hackingState")
             val state = VanillaSaveData.HackingState()
             state.targetSystem = r.int()
             state.probeLaunched = r.int() != 0
-            state.probeLanded = r.int() != 0
+            val podVisible = r.bool()
             state.targeting = r.int() != 0
             state.pulseTicks = r.int()
             state.pulseGoalTicks = r.int()
             state.noProbe = r.int() != 0
+            readHackingPod(r, state, podVisible)
             ship.hacking = state
-            skipDronePod(r, DroneBlueprint.DroneType.HACKING)
         }
         if ((ship.systems["mind"]?.capacity ?: 0) > 0) {
             ship.mindTicks = r.int()
@@ -479,6 +485,25 @@ object VanillaSaveParser {
         return r.int() == 0 // drones without a system aren't read yet
     }
 
+    private fun readHackingPod(r: VanillaSaveReader, state: VanillaSaveData.HackingState, visible: Boolean) {
+        val deathTimer = r.int()
+        state.flightSpace = r.int()
+        val destination = r.int()
+        state.flightPosition = ConstFPoint(r.int() / 1000f, r.int() / 1000f)
+        repeat(24) { r.int() } // The rest of the SpaceDrone fields.
+        val dying = r.bool() || deathTimer > 0
+        repeat(6) { r.int() } // The rest of the death animation.
+        state.attachPosition = ConstFPoint(r.int() / 1000f, r.int() / 1000f)
+        val arrived = r.bool()
+        val finishedSetup = r.bool()
+        repeat(14) { r.int() } // Landing and extension animations.
+
+        // Old PW+ exports had a visible, attached probe but an all-zero pod.
+        val hasPosition = state.flightPosition.xf != 0f || state.flightPosition.yf != 0f
+        state.isFlying = visible && !dying && !arrived && !finishedSetup && hasPosition && destination in 0..1
+        state.probeLanded = visible && !dying && !state.isFlying
+    }
+
     private data class WeaponCharge(val ticks: Int, val goal: Int)
 
     /** A weapon's state; returns its main cooldown in ticks. */
@@ -492,32 +517,8 @@ object VanillaSaveParser {
         r.int(); r.bool(); r.bool() // protract ticks, firing, unknown
         r.int(); repeat(7) { r.int() } // anim charge, charge animation
         r.int() // last projectile id
-        skipProjectiles(r)
+        VanillaProjectiles.read(r) // Pending rounds still belong to the weapon, not the battlefield.
         return charge
-    }
-
-    /** Projectiles in flight: a count, then each one. */
-    private fun skipProjectiles(r: VanillaSaveReader) {
-        repeat(r.int()) { skipProjectile(r) }
-    }
-
-    /** A projectile: its type (0 for none), what all types share, what its type adds. */
-    private fun skipProjectile(r: VanillaSaveReader) {
-        val type = r.int()
-        if (type == 0) return
-        check(type in 1..6) { "unknown projectile type $type" }
-        trace?.invoke(r.pos, "projectile$type@${r.pos}")
-        repeat(29) { r.int() }
-        repeat(2) { r.string() }
-        repeat(18) { r.int() } // two animations, four more fields
-        repeat(3) { r.string() }
-        repeat(5) { r.int() }
-        when (type) {
-            1 -> repeat(2) { r.int() }
-            4 -> repeat(5) { r.int() }
-            5 -> repeat(25) { r.int() }
-            6 -> repeat(12) { r.int() }
-        }
     }
 
     /** A drone's flight state (see VanillaSaveWriter.writeDronePod). */

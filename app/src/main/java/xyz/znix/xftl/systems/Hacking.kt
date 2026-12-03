@@ -6,8 +6,10 @@ import xyz.znix.xftl.Constants.ROOM_SIZE
 import xyz.znix.xftl.augments.AugmentBlueprint
 import xyz.znix.xftl.game.*
 import xyz.znix.xftl.layout.Room
+import xyz.znix.xftl.math.ConstFPoint
 import xyz.znix.xftl.math.ConstPoint
 import xyz.znix.xftl.math.Direction
+import xyz.znix.xftl.math.FPoint
 import xyz.znix.xftl.math.IPoint
 import xyz.znix.xftl.math.Point
 import xyz.znix.xftl.rendering.Colour
@@ -21,6 +23,7 @@ import xyz.znix.xftl.weapons.AbstractProjectile
 import xyz.znix.xftl.weapons.AbstractWeaponBlueprint
 import xyz.znix.xftl.weapons.DroneBlueprint
 import xyz.znix.xftl.weapons.IProjectile
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.random.Random
@@ -321,6 +324,36 @@ class Hacking(blueprint: SystemBlueprint) : MainSystem(blueprint) {
         target.ship.projectiles += probe
         projectile = probe
         timeRemaining = pulse
+    }
+
+    fun restoreFlyingProbe(target: Room, incoming: Boolean, position: FPoint, attach: FPoint) {
+        val probe = HackingDroneProjectile(target)
+        probe.hacking = this
+        val space = if (incoming) target.ship else ship
+        if (incoming) {
+            val dx = position.xf - attach.xf
+            val dy = position.yf - attach.yf
+            probe.fromDirection = if (abs(dx) > abs(dy)) {
+                if (dx > 0) Direction.RIGHT else Direction.LEFT
+            } else {
+                if (dy > 0) Direction.DOWN else Direction.UP
+            }
+        }
+        val start = ConstFPoint(position.xf.coerceIn(-799f, 799f), position.yf.coerceIn(-799f, 799f))
+        val goal = if (incoming) probe.calculateTargetPosition() else ConstPoint(start.x, -5000)
+        probe.drawUnderShip = !incoming
+        probe.restoreInFlightPath(start, goal, space)
+        space.projectiles += probe
+        projectile = probe
+    }
+
+    internal data class FlyingProbe(val target: Room, val position: FPoint, val approach: Direction, val attach: IPoint,
+                                    val incoming: Boolean)
+
+    internal fun flyingProbe(): FlyingProbe? {
+        val probe = projectile?.takeIf { it.isInFlight && !it.hasLanded } ?: return null
+        val incoming = probe in probe.target.ship.projectiles
+        return FlyingProbe(probe.target, probe.position, probe.fromDirection, probe.calculateTargetPosition(), incoming)
     }
 
     fun startHackingPulse() {
