@@ -269,8 +269,9 @@ What carries over, in both directions:
 - A ship that's still at the beacon, friendly ships too
 - The weapons' charge, crew waiting in the clonebay and drones that are on
   (they launch again without using a part)
-- Lasers, ion shots and missiles already in flight, plus hacking probes on
-  either side, in flight or attached with their pulse
+- Lasers, ion shots, missiles and flak already in flight, including flak
+  decoys and impact points. Hacking probes on either side also transfer, in
+  flight or attached with their pulse.
 - Crew on the other ship: your boarders and the enemy's, where they stand
 - Stunned crew with the time left, mind-controlled crew with the time left
   and who controls them, and damaged doors
@@ -283,7 +284,7 @@ What carries over, in both directions:
 > - **Install the same mods on both sides.** A save made with a mod you don't
 >   have (or the other way round) may not load.
 > - **Combat transfer limits.** Ongoing beam sweeps, bombs,
->   flak, hazard projectiles and the remaining shots in a burst are omitted.
+>   hazard projectiles and the remaining shots in a burst are omitted.
 >   Drones start their flight again.
 > - **An open event doesn't carry over with its choices.** FTL shows the
 >   event's text again when it loads the save.
