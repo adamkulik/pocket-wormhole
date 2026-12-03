@@ -431,6 +431,7 @@ class Sector {
 
         SaveUtil.addAttrRef(elem, "sectorInfo", refs, info)
 
+        SaveUtil.addAttrInt(elem, "layoutSeed", layoutSeed)
         SaveUtil.addAttrInt(elem, "fleetAdvanceModifier", fleetAdvanceModifier)
         SaveUtil.addAttrBool(elem, "mapRevealed", mapRevealed)
         SaveUtil.addPoint(elem, "dangerZoneCentre", dangerZoneCentre)
@@ -509,6 +510,7 @@ class Sector {
     constructor(elem: Element, refs: RefLoader, game: InGameState, mapRefs: RefLoader) {
         info = SaveUtil.getAttrRefImmediate(elem, "sectorInfo", mapRefs, GameMap.SectorInfo::class.java)!!
 
+        elem.getAttributeValue("layoutSeed")?.let { layoutSeed = it.toInt() }
         fleetAdvanceModifier = SaveUtil.getAttrInt(elem, "fleetAdvanceModifier")
         mapRevealed = SaveUtil.getAttrBool(elem, "mapRevealed")
         dangerZoneCentre = Point(SaveUtil.getPoint(elem, "dangerZoneCentre"))
