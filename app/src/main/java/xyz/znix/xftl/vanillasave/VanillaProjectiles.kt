@@ -1,10 +1,12 @@
 package xyz.znix.xftl.vanillasave
 
 import xyz.znix.xftl.Ship
+import xyz.znix.xftl.environment.AsteroidProjectile
 import xyz.znix.xftl.math.ConstFPoint
 import xyz.znix.xftl.math.ConstPoint
 import xyz.znix.xftl.weapons.AbstractWeaponBlueprint
 import xyz.znix.xftl.weapons.AbstractWeaponProjectile
+import xyz.znix.xftl.weapons.ASBProjectile
 import xyz.znix.xftl.weapons.BombBlueprint
 import xyz.znix.xftl.weapons.Damage
 import xyz.znix.xftl.weapons.FlakBlueprint
@@ -27,7 +29,8 @@ internal object VanillaProjectiles {
         val kind: Int, val position: ConstFPoint, val goal: ConstPoint, val speed: Int,
         val owner: Int, val space: Int, val destination: Int, val entryAngle: Int,
         val image: String, val explosion: String, val missed: Boolean, val damage: ShotDamage, val flak: Boolean,
-        val bomb: BombState? = null, val beam: VanillaBeams.Sweep? = null,
+        val bomb: BombState? = null, val beam: VanillaBeams.Sweep? = null, val heading: Int = 0,
+        val asb: VanillaHazards.AsbFlight? = null,
     )
 
     data class BombState(val missed: Boolean, val fuseTicks: Int, val superShield: Boolean, val fadeRemaining: Float)
@@ -61,7 +64,7 @@ internal object VanillaProjectiles {
             val speed = r.int()
             // Round down to keep a flak impact in the original tile, also at room edges.
             val goal = ConstPoint(Math.floorDiv(r.int(), 1000), Math.floorDiv(r.int(), 1000))
-            r.int() // Heading, derived from the route.
+            val heading = r.int()
             val owner = r.int()
             r.int() // Projectile id.
             val damage = readDamage(r)
@@ -87,6 +90,7 @@ internal object VanillaProjectiles {
             r.bool() // Target indicator.
             var bomb: BombState? = null
             var beam: VanillaBeams.Sweep? = null
+            var asb: VanillaHazards.AsbFlight? = null
             when (kind) {
                 LASER -> repeat(2) { r.int() }
                 BOMB -> {
@@ -101,12 +105,15 @@ internal object VanillaProjectiles {
                     }
                 }
                 VanillaBeams.TYPE -> beam = VanillaBeams.read(r)
-                6 -> repeat(12) { r.int() }
+                VanillaHazards.ASB -> asb = VanillaHazards.readAsb(r)
             }
             val flak = kind == LASER && type == FLAK_COLLISION_TYPE
-            val supported = kind == MISSILE || kind == LASER && type == 4 || flak || bomb != null || beam != null
+            val asteroid = kind == VanillaHazards.ASTEROID && owner == -1 && type == 2 && damage.hull == 1
+            val supported = kind == MISSILE || kind == LASER && type == 4 || flak || bomb != null || beam != null ||
+                asteroid || asb != null && !asb.passedTarget
             if (supported && !dead && !dying && (beam != null || !hit && !passed)) {
-                add(Shot(kind, position, goal, speed, owner, space, destination, angle, image, explosion, missed, damage, flak, bomb, beam))
+                add(Shot(kind, position, goal, speed, owner, space, destination, angle, image, explosion, missed, damage,
+                    flak, bomb, beam, heading, asb))
             }
         }
     }
@@ -132,9 +139,13 @@ internal object VanillaProjectiles {
         val weapons = player.sys.blueprintManager.blueprints.values.filterIsInstance<AbstractWeaponBlueprint>()
             .sortedBy { it.name }
         for (shot in data.projectiles) {
-            val owner = ships.getOrNull(shot.owner) ?: continue
             val space = ships.getOrNull(shot.space) ?: continue
             val target = ships.getOrNull(shot.destination) ?: continue
+            if (shot.kind == VanillaHazards.ASTEROID || shot.asb != null) {
+                VanillaHazards.restore(shot, space, target)
+                continue
+            }
+            val owner = ships.getOrNull(shot.owner) ?: continue
             if (shot.beam != null) {
                 VanillaBeams.restore(shot, owner, target)
                 continue
@@ -195,8 +206,11 @@ internal object VanillaProjectiles {
         val shots = ships.flatMap { space ->
             space.projectiles.filter { shot ->
                 when (shot) {
+                    is AsteroidProjectile -> shot.isInFlight && shot.targetShip in ships
+                    is ASBProjectile -> shot.isReal && shot.isInFlight && shot.targetShip in ships
                     is AbstractWeaponProjectile -> enemy != null && shot.isInFlight && shot.targetShip in ships &&
-                        (shot.type is LaserBlueprint || shot.type is MissileBlueprint || shot is FlakBlueprint.FlakProjectile) &&
+                        (shot is LaserBlueprint.LaserProjectile || shot is PowerSurgeLaserProjectile ||
+                            shot is MissileBlueprint.MissileProjectile || shot is FlakBlueprint.FlakProjectile) &&
                         !shot.type.noSysDamage && !shot.type.noPersonnelDamage
                     is BombBlueprint.FiredBomb -> shot.owner in ships && shot.target.ship == space && shot.fuseRemaining != null &&
                         !shot.type.noSysDamage && !shot.type.noPersonnelDamage
@@ -209,6 +223,8 @@ internal object VanillaProjectiles {
         for ((index, shot) in shots.withIndex()) {
             val (space, projectile) = shot
             when (projectile) {
+                is AsteroidProjectile -> VanillaHazards.write(w, ships, space, projectile, index + 100)
+                is ASBProjectile -> VanillaHazards.write(w, ships, space, projectile, index + 100)
                 is AbstractWeaponProjectile -> writeShot(w, ships, space, projectile, index + 100)
                 is BombBlueprint.FiredBomb -> writeBomb(w, ships, projectile, index + 100)
             }
