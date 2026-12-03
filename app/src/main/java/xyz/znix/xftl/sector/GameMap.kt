@@ -319,6 +319,8 @@ class GameMap private constructor(df: Datafile, private val eventManager: EventM
     }
 
     fun saveToXML(elem: Element, refs: ObjectRefs) {
+        SaveUtil.addAttrInt(elem, "generationSeed", generationSeed)
+
         // Register all the sectors now, since they reference each other.
         for (column in sectors) {
             for (sector in column) {
@@ -342,6 +344,8 @@ class GameMap private constructor(df: Datafile, private val eventManager: EventM
      */
     constructor(content: GameContent, elem: Element, refs: RefLoader)
             : this(content.datafile, content.eventManager, content.enableAdvancedEdition) {
+
+        elem.getAttributeValue("generationSeed")?.let { generationSeed = it.toInt() }
 
         // This assertion lets us modify the sectors array in the constructor
         require(sectors is ArrayList)
