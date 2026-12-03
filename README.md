@@ -270,8 +270,9 @@ What carries over, in both directions:
 - The weapons' charge, crew waiting in the clonebay and drones that are on
   (they launch again without using a part)
 - Lasers, ion shots, missiles and flak already in flight, including flak
-  decoys and impact points. Hacking probes on either side also transfer, in
-  flight or attached with their pulse.
+  decoys and impact points. Teleported bombs retain their remaining fuse and
+  target. Hacking probes on either side transfer in flight or attached with
+  their pulse.
 - Crew on the other ship: your boarders and the enemy's, where they stand
 - Stunned crew with the time left, mind-controlled crew with the time left
   and who controls them, and damaged doors
@@ -283,8 +284,8 @@ What carries over, in both directions:
 >   can't be loaded it says so and you stay in the current run.
 > - **Install the same mods on both sides.** A save made with a mod you don't
 >   have (or the other way round) may not load.
-> - **Combat transfer limits.** Ongoing beam sweeps, bombs,
->   hazard projectiles and the remaining shots in a burst are omitted.
+> - **Combat transfer limits.** Ongoing beam sweeps, hazard projectiles and
+>   queued shots are omitted, including bombs still in the launcher.
 >   Drones start their flight again.
 > - **An open event doesn't carry over with its choices.** FTL shows the
 >   event's text again when it loads the save.

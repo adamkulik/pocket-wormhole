@@ -23,9 +23,9 @@ class BombBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
         return BombInstance(ship)
     }
 
-    private fun makeBomb(target: Room, missed: Boolean, hitSuperShield: Boolean): FiredBomb {
+    internal fun makeBomb(target: Room, missed: Boolean, hitSuperShield: Boolean, owner: Ship?): FiredBomb {
         val animation = target.ship.sys.animations[projectile!!].startSingle(target.ship.sys, 0.5f, true)
-        return FiredBomb(this@BombBlueprint, target, animation, missed, hitSuperShield)
+        return FiredBomb(this@BombBlueprint, target, animation, missed, hitSuperShield, owner)
     }
 
     inner class BombInstance(ship: Ship) : AbstractWeaponInstance(this, ship), IRoomTargetingWeapon {
@@ -92,7 +92,7 @@ class BombBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
             val hitSuperShield = !firedAtSelf && !missed &&
                     target.ship.superShieldBlocksRemoteAction(ship)
 
-            target.ship.projectiles += makeBomb(target, missed, hitSuperShield)
+            target.ship.projectiles += makeBomb(target, missed, hitSuperShield, ship)
         }
 
         override fun fire(targetSource: () -> Room) {
@@ -153,7 +153,8 @@ class BombBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
         val target: Room,
         val animation: FTLAnimation,
         val missed: Boolean,
-        val hitSuperShield: Boolean
+        val hitSuperShield: Boolean,
+        val owner: Ship? = null,
     ) : IProjectile {
 
         override var position: ConstFPoint = ConstFPoint.ZERO
@@ -175,6 +176,15 @@ class BombBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
          * This is used to provide vision until the animation stops.
          */
         private var explosionTimer: Float? = null
+
+        internal val fuseRemaining: Float? get() = if (explosionTimer == null) {
+            ((animation.duration - animation.timer) / animation.speed).coerceAtLeast(0f)
+        } else null
+
+        internal fun restoreFuse(position: ConstFPoint, seconds: Float) {
+            this.position = position
+            animation.timer = animation.duration - seconds * animation.speed
+        }
 
         init {
             val ship = target.ship
@@ -271,6 +281,9 @@ class BombBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
             SaveUtil.addAttr(elem, "type", type.name)
 
             SaveUtil.addAttr(elem, "targetShip", refs[target.ship])
+            if (owner != null && refs.contains(owner)) {
+                SaveUtil.addAttrRef(elem, "ownerShip", refs, owner)
+            }
             SaveUtil.addAttrInt(elem, "targetRoomId", target.id)
             SaveUtil.addAttrFloat(elem, "animationTimer", animation.timer)
 
@@ -310,7 +323,10 @@ class BombBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
 
             refs.asyncResolve(Ship::class.java, targetShip) {
                 val room = it!!.rooms[targetRoomId]
-                val bomb = type.makeBomb(room, missed, hitSuperShield)
+                val owner = if (elem.getAttribute("ownerShip") != null) {
+                    SaveUtil.getAttrRefImmediate(elem, "ownerShip", refs, Ship::class.java)
+                } else null
+                val bomb = type.makeBomb(room, missed, hitSuperShield, owner)
                 bomb.loadFromXML(elem)
                 callback(bomb)
             }

@@ -658,7 +658,7 @@ object VanillaSaveParser {
 
         // Shields info (always present)
         ship.shieldsActive = r.int()
-        r.int() // energy shield layers
+        ship.superShield = r.int()
         ship.superShieldMax = r.int()
         ship.shieldsRechargeTicks = r.int()
         r.bool(); r.int() // drop anim

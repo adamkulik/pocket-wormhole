@@ -5,6 +5,7 @@ import xyz.znix.xftl.math.ConstFPoint
 import xyz.znix.xftl.math.ConstPoint
 import xyz.znix.xftl.weapons.AbstractWeaponBlueprint
 import xyz.znix.xftl.weapons.AbstractWeaponProjectile
+import xyz.znix.xftl.weapons.BombBlueprint
 import xyz.znix.xftl.weapons.Damage
 import xyz.znix.xftl.weapons.FlakBlueprint
 import xyz.znix.xftl.weapons.LaserBlueprint
@@ -13,10 +14,11 @@ import xyz.znix.xftl.weapons.PowerSurgeLaserProjectile
 import kotlin.math.atan2
 import kotlin.math.roundToInt
 
-/** Live ballistic projectiles in a format-11 save. */
+/** Live projectiles in a format-11 save. */
 internal object VanillaProjectiles {
     private const val LASER = 1
     private const val MISSILE = 3
+    private const val BOMB = 4
     private const val FLAK_COLLISION_TYPE = 2
     private const val SCALE = 1000f
     private val EMPTY_DAMAGE = ShotDamage(0, 0, 0, 0, 0, 0, 0, false, false, false, 0, 0)
@@ -25,7 +27,10 @@ internal object VanillaProjectiles {
         val kind: Int, val position: ConstFPoint, val goal: ConstPoint, val speed: Int,
         val owner: Int, val space: Int, val destination: Int, val entryAngle: Int,
         val image: String, val explosion: String, val missed: Boolean, val damage: ShotDamage, val flak: Boolean,
+        val bomb: BombState? = null,
     )
+
+    data class BombState(val missed: Boolean, val fuseTicks: Int, val superShield: Boolean, val fadeRemaining: Float)
 
     data class ShotDamage(
         val hull: Int, val piercing: Int, val fire: Int, val breach: Int,
@@ -67,7 +72,11 @@ internal object VanillaProjectiles {
             val dead = r.bool()
             val explosion = r.string()
             val image = r.string()
-            repeat(16) { r.int() } // Two animations and previous frame's movement.
+            repeat(7) { r.int() } // Impact animation.
+            val flightPlaying = r.bool()
+            r.bool(); r.int() // Loop, frame.
+            val flightProgress = r.int()
+            repeat(5) { r.int() } // Speed, position and previous frame's movement.
             val missed = r.bool()
             val hit = r.bool()
             repeat(3) { r.string() } // Impact sounds.
@@ -76,15 +85,27 @@ internal object VanillaProjectiles {
             val passed = r.bool()
             val type = r.int()
             r.bool() // Target indicator.
+            var bomb: BombState? = null
             when (kind) {
                 LASER -> repeat(2) { r.int() }
-                4 -> repeat(5) { r.int() }
+                BOMB -> {
+                    val bombMissed = r.bool()
+                    val fuse = r.int()
+                    val superShield = r.bool()
+                    r.bool() // Zoltan shield bypass, already resolved at arrival.
+                    val arrived = r.bool()
+                    if (arrived && fuse > 0) {
+                        val fade = if (flightPlaying) (flightProgress / SCALE).coerceIn(0f, 1f) else 0f
+                        bomb = BombState(bombMissed, fuse, superShield, fade)
+                    }
+                }
                 5 -> repeat(25) { r.int() }
                 6 -> repeat(12) { r.int() }
             }
             val flak = kind == LASER && type == FLAK_COLLISION_TYPE
-            if ((kind == MISSILE || kind == LASER && type == 4 || flak) && !dead && !dying && !hit && !passed) {
-                add(Shot(kind, position, goal, speed, owner, space, destination, angle, image, explosion, missed, damage, flak))
+            val supported = kind == MISSILE || kind == LASER && type == 4 || flak || bomb != null
+            if (supported && !dead && !dying && !hit && !passed) {
+                add(Shot(kind, position, goal, speed, owner, space, destination, angle, image, explosion, missed, damage, flak, bomb))
             }
         }
     }
@@ -104,21 +125,33 @@ internal object VanillaProjectiles {
     }
 
     @JvmStatic
-    fun restore(data: VanillaSaveData, player: Ship, enemy: Ship) {
-        val ships = listOf(player, enemy)
+    fun restore(data: VanillaSaveData, player: Ship, enemy: Ship?) {
+        if (data.projectiles.isEmpty()) return
+        val ships = listOfNotNull(player, enemy)
         val weapons = player.sys.blueprintManager.blueprints.values.filterIsInstance<AbstractWeaponBlueprint>()
             .sortedBy { it.name }
         for (shot in data.projectiles) {
             val owner = ships.getOrNull(shot.owner) ?: continue
             val space = ships.getOrNull(shot.space) ?: continue
             val target = ships.getOrNull(shot.destination) ?: continue
-            if (target == owner) continue
-            if (shot.position.xf !in -800f..800f || shot.position.yf !in -800f..800f) continue
+            if (shot.bomb == null && (target == owner || shot.position.xf !in -800f..800f || shot.position.yf !in -800f..800f)) continue
             val room = target.rooms.firstOrNull { it.containsShipSpace(shot.goal) }
                 ?: (if (shot.flak) target.rooms.minByOrNull { it.pixelCentre.distToSq(shot.goal) } else null)
                 ?: continue
 
             val installed = owner.hardpoints.mapNotNull { it.weapon?.type }
+            val bomb = shot.bomb
+            if (bomb != null) {
+                if (space != target) continue
+                val type = (installed + weapons).asSequence().filterIsInstance<BombBlueprint>().firstOrNull {
+                    it.projectile == shot.image && shot.damage.matches(it)
+                } ?: continue
+                val restored = type.makeBomb(room, bomb.missed || shot.missed, bomb.superShield, owner)
+                val seconds = bomb.fuseTicks / SCALE + bomb.fadeRemaining * restored.animation.spec.totalTime
+                restored.restoreFuse(shot.position, seconds)
+                target.projectiles += restored
+                continue
+            }
             val projectile = if (shot.flak) {
                 (installed + weapons).asSequence().filterIsInstance<FlakBlueprint>().filter {
                     shot.speed == (it.speed ?: 60) * 1000 && (shot.damage.harmless || shot.damage.matches(it))
@@ -153,21 +186,26 @@ internal object VanillaProjectiles {
     }
 
     fun write(w: VanillaSaveByteWriter, player: Ship, enemy: Ship?) {
-        if (enemy == null) {
-            w.int(0)
-            return
-        }
-        val ships = listOf(player, enemy)
+        val ships = listOfNotNull(player, enemy)
         val shots = ships.flatMap { space ->
-            space.projectiles.filterIsInstance<AbstractWeaponProjectile>().filter {
-                it.isInFlight && (it.type is LaserBlueprint || it.type is MissileBlueprint || it is FlakBlueprint.FlakProjectile) &&
-                    it.targetShip in ships && !it.type.noSysDamage && !it.type.noPersonnelDamage
+            space.projectiles.filter { shot ->
+                when (shot) {
+                    is AbstractWeaponProjectile -> enemy != null && shot.isInFlight && shot.targetShip in ships &&
+                        (shot.type is LaserBlueprint || shot.type is MissileBlueprint || shot is FlakBlueprint.FlakProjectile) &&
+                        !shot.type.noSysDamage && !shot.type.noPersonnelDamage
+                    is BombBlueprint.FiredBomb -> shot.owner in ships && shot.target.ship == space && shot.fuseRemaining != null &&
+                        !shot.type.noSysDamage && !shot.type.noPersonnelDamage
+                    else -> false
+                }
             }.map { space to it }
         }
         w.int(shots.size)
         for ((index, shot) in shots.withIndex()) {
             val (space, projectile) = shot
-            writeShot(w, ships, space, projectile, index + 100)
+            when (projectile) {
+                is AbstractWeaponProjectile -> writeShot(w, ships, space, projectile, index + 100)
+                is BombBlueprint.FiredBomb -> writeBomb(w, ships, projectile, index + 100)
+            }
         }
     }
 
@@ -195,13 +233,8 @@ internal object VanillaProjectiles {
         w.int(goal.x * 1000); w.int(goal.y * 1000)
         w.int(angleUnits(heading))
         w.int(owner); w.int(id)
-        w.int(damage.hullDamage); w.int(if (decoy) 0 else shot.type.shieldPiercing)
-        w.int(damage.fireChance / 10); w.int(damage.breachChance / 10)
-        w.int(damage.ionDamage); w.int(damage.pureSysDamage); w.int(damage.pureCrewDamage / 15)
-        w.bool(damage.emptyRoomBonus > 0)
-        w.int(-1); w.int(if (kind == LASER && flak == null) id else -1)
-        w.bool(damage.lockdown); w.bool(false)
-        w.int(damage.stunChance / 10); w.int(damage.stunDuration)
+        writeDamage(w, damage, if (decoy) 0 else shot.type.shieldPiercing, -1,
+            if (kind == LASER && flak == null) id else -1)
         w.int(2000) // Lifetime in ticks.
         w.int(destination); w.int(current); w.int(destination)
         w.bool(false) // Dead.
@@ -224,6 +257,51 @@ internal object VanillaProjectiles {
             w.int(0) // Spin angle.
             w.int(if (flak == null) 0 else 720000) // Spin speed.
         }
+    }
+
+    private fun writeDamage(w: VanillaSaveByteWriter, damage: Damage, piercing: Int, owner: Int, id: Int) {
+        w.int(damage.hullDamage); w.int(piercing)
+        w.int(damage.fireChance / 10); w.int(damage.breachChance / 10)
+        w.int(damage.ionDamage); w.int(damage.pureSysDamage); w.int(damage.pureCrewDamage / 15)
+        w.bool(damage.emptyRoomBonus > 0)
+        w.int(owner); w.int(id)
+        w.bool(damage.lockdown); w.bool(false)
+        w.int(damage.stunChance / 10); w.int(damage.stunDuration)
+    }
+
+    private fun writeBomb(w: VanillaSaveByteWriter, ships: List<Ship>, bomb: BombBlueprint.FiredBomb, id: Int) {
+        val owner = ships.indexOf(bomb.owner)
+        val destination = ships.indexOf(bomb.target.ship)
+        val goal = bomb.target.pixelCentre
+        w.int(BOMB)
+        repeat(2) {
+            w.int((bomb.position.xf * SCALE).roundToInt())
+            w.int((bomb.position.yf * SCALE).roundToInt())
+        }
+        w.int(0) // Speed.
+        w.int(goal.x * 1000); w.int(goal.y * 1000)
+        w.int(0) // Heading.
+        w.int(owner); w.int(id)
+        writeDamage(w, Damage(bomb.type), bomb.type.shieldPiercing, owner, -1)
+        w.int(2000) // Lifetime in ticks.
+        w.int(destination); w.int(destination); w.int(destination)
+        w.bool(false) // Dead.
+        w.string(bomb.type.explosion.orEmpty()); w.string(bomb.type.projectile.orEmpty())
+        w.bool(false); w.bool(false)
+        w.int(0); w.int(0); w.int(1000); w.int(0); w.int(0) // Impact animation.
+        w.bool(true); w.bool(false)
+        w.int(0); w.int(0); w.int(1000); w.int(0); w.int(0) // Casing, fully visible.
+        w.int(0); w.int(0) // No movement.
+        w.bool(false); w.bool(false) // The bomb's miss flag is stored below.
+        w.string(bomb.type.hitShipSounds?.names?.firstOrNull().orEmpty())
+        w.string(""); w.string("")
+        w.int(-1); w.bool(false); w.bool(false)
+        w.int(5); w.bool(false) // Collision type, target indicator.
+        w.bool(bomb.missed)
+        w.int((bomb.fuseRemaining!! * SCALE).roundToInt().coerceAtLeast(1))
+        w.bool(bomb.hitSuperShield)
+        w.bool(false) // Bypass, resolved when it arrived.
+        w.bool(true) // Arrived.
     }
 
     private fun angleUnits(radians: Float): Int = (Math.toDegrees(radians.toDouble()) * 1000).roundToInt()
