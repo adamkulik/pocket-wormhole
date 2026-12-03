@@ -2111,6 +2111,14 @@ public class InGameState extends MainGame.GameState {
     public void waitAtCurrentBeacon() {
         advanceFleet();
         trySpawnBoss();
+
+        // Waiting at a repair station repairs and resupplies again, as in
+        // vanilla (its event has <repair/>) - unless the flagship is here
+        // or the fleet has taken the beacon.
+        Event event = currentBeacon.getEvent();
+        if (enemy == null && !currentBeacon.isOvertaken() && event.isLastStandRepair()) {
+            showEventDialogue(event, Random.Default.nextInt());
+        }
     }
 
     private void trySpawnBoss() {
