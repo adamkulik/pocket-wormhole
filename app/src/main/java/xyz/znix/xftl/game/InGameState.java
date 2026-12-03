@@ -481,12 +481,12 @@ public class InGameState extends MainGame.GameState {
         restoreVanillaDrones(player, data.getShip());
         if (enemy != null && data.getNearbyShip() != null) {
             restoreVanillaDrones(enemy, data.getNearbyShip());
-            VanillaProjectiles.restore(data, player, enemy);
             restoreVanillaProbe(player, data.getShip(), enemy);
             restoreVanillaProbe(enemy, data.getNearbyShip(), player);
             restoreVanillaMindControl(player, data.getShip(), enemy, data.getNearbyShip(), player);
             restoreVanillaMindControl(enemy, data.getNearbyShip(), player, data.getShip(), player);
         }
+        VanillaProjectiles.restore(data, player, data.getNearbyShip() != null ? enemy : null);
 
         for (Beacon beacon : sector.getBeacons()) {
             if (beacon.getShip() != null)
@@ -970,6 +970,9 @@ public class InGameState extends MainGame.GameState {
 
         Ship rebuilt = deserialiseSingleShip(xml, new RefLoader(), null);
         rebuilt.setBoss(boss);
+        int superShieldMax = vs.getSuperShieldMax() > 0 ? vs.getSuperShieldMax() : 5;
+        rebuilt.setMaxSuperShield(Math.max(superShieldMax, vs.getSuperShield()));
+        rebuilt.setSuperShield(vs.getSuperShield());
         return rebuilt;
     }
 
