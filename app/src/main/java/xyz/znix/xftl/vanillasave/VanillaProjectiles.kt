@@ -5,22 +5,26 @@ import xyz.znix.xftl.math.ConstFPoint
 import xyz.znix.xftl.math.ConstPoint
 import xyz.znix.xftl.weapons.AbstractWeaponBlueprint
 import xyz.znix.xftl.weapons.AbstractWeaponProjectile
+import xyz.znix.xftl.weapons.Damage
+import xyz.znix.xftl.weapons.FlakBlueprint
 import xyz.znix.xftl.weapons.LaserBlueprint
 import xyz.znix.xftl.weapons.MissileBlueprint
 import xyz.znix.xftl.weapons.PowerSurgeLaserProjectile
 import kotlin.math.atan2
 import kotlin.math.roundToInt
 
-/** Live laser (including ion) and missile projectiles in a format-11 save. */
+/** Live ballistic projectiles in a format-11 save. */
 internal object VanillaProjectiles {
     private const val LASER = 1
     private const val MISSILE = 3
+    private const val FLAK_COLLISION_TYPE = 2
     private const val SCALE = 1000f
+    private val EMPTY_DAMAGE = ShotDamage(0, 0, 0, 0, 0, 0, 0, false, false, false, 0, 0)
 
     data class Shot(
         val kind: Int, val position: ConstFPoint, val goal: ConstPoint, val speed: Int,
         val owner: Int, val space: Int, val destination: Int, val entryAngle: Int,
-        val image: String, val explosion: String, val missed: Boolean, val damage: ShotDamage,
+        val image: String, val explosion: String, val missed: Boolean, val damage: ShotDamage, val flak: Boolean,
     )
 
     data class ShotDamage(
@@ -28,6 +32,8 @@ internal object VanillaProjectiles {
         val ion: Int, val system: Int, val crew: Int, val hullBuster: Boolean,
         val lockdown: Boolean, val shard: Boolean, val stunChance: Int, val stun: Int,
     ) {
+        val harmless: Boolean get() = this == EMPTY_DAMAGE
+
         fun matches(type: AbstractWeaponBlueprint, baseHull: Int = type.damage): Boolean =
             piercing == type.shieldPiercing && fire == type.fireChance && breach == type.breachChance &&
                 system == type.sysDamage && crew == type.personnelDamage && hullBuster == (type.hullBust > 0) &&
@@ -48,7 +54,8 @@ internal object VanillaProjectiles {
             val position = ConstFPoint(r.int() / SCALE, r.int() / SCALE)
             repeat(2) { r.int() } // Previous position.
             val speed = r.int()
-            val goal = ConstPoint((r.int() / SCALE).roundToInt(), (r.int() / SCALE).roundToInt())
+            // Round down to keep a flak impact in the original tile, also at room edges.
+            val goal = ConstPoint(Math.floorDiv(r.int(), 1000), Math.floorDiv(r.int(), 1000))
             r.int() // Heading, derived from the route.
             val owner = r.int()
             r.int() // Projectile id.
@@ -75,8 +82,9 @@ internal object VanillaProjectiles {
                 5 -> repeat(25) { r.int() }
                 6 -> repeat(12) { r.int() }
             }
-            if ((kind == MISSILE || kind == LASER && type == 4) && !dead && !dying && !hit && !passed) {
-                add(Shot(kind, position, goal, speed, owner, space, destination, angle, image, explosion, missed, damage))
+            val flak = kind == LASER && type == FLAK_COLLISION_TYPE
+            if ((kind == MISSILE || kind == LASER && type == 4 || flak) && !dead && !dying && !hit && !passed) {
+                add(Shot(kind, position, goal, speed, owner, space, destination, angle, image, explosion, missed, damage, flak))
             }
         }
     }
@@ -105,26 +113,33 @@ internal object VanillaProjectiles {
             val space = ships.getOrNull(shot.space) ?: continue
             val target = ships.getOrNull(shot.destination) ?: continue
             if (target == owner) continue
-            val room = target.rooms.firstOrNull { it.containsShipSpace(shot.goal) } ?: continue
+            if (shot.position.xf !in -800f..800f || shot.position.yf !in -800f..800f) continue
+            val room = target.rooms.firstOrNull { it.containsShipSpace(shot.goal) }
+                ?: (if (shot.flak) target.rooms.minByOrNull { it.pixelCentre.distToSq(shot.goal) } else null)
+                ?: continue
 
             val installed = owner.hardpoints.mapNotNull { it.weapon?.type }
-            val compatible = (installed + weapons).filter {
-                ((shot.kind == LASER && it is LaserBlueprint) || (shot.kind == MISSILE && it is MissileBlueprint)) &&
-                    it.projectile == shot.image && shot.damage.matches(it) &&
-                    shot.speed == (it.speed ?: if (it is LaserBlueprint) 60 else 35) * 1000
-            }
-            val blueprint = compatible.firstOrNull { it.explosion == shot.explosion } ?: compatible.firstOrNull()
-            val heavyLaser = player.sys.blueprintManager.getOrNull("LASER_HEAVY_1") as? LaserBlueprint
-            val projectile = when (blueprint) {
-                is LaserBlueprint -> blueprint.LaserProjectile(room)
-                is MissileBlueprint -> blueprint.MissileProjectile(room)
-                else -> {
-                    if (shot.kind != LASER || owner != enemy || !data.nearbyShipIsFlagship || data.flagshipStage != 3 ||
-                        heavyLaser?.projectile != shot.image ||
-                        !shot.damage.matches(heavyLaser, baseHull = 1)) continue
-                    PowerSurgeLaserProjectile(heavyLaser, room)
+            val projectile = if (shot.flak) {
+                (installed + weapons).asSequence().filterIsInstance<FlakBlueprint>().filter {
+                    shot.speed == (it.speed ?: 60) * 1000 && (shot.damage.harmless || shot.damage.matches(it))
+                }.firstNotNullOfOrNull { it.restoreShard(room, shot.image, shot.damage.harmless, shot.goal) }
+            } else {
+                val compatible = (installed + weapons).filter {
+                    ((shot.kind == LASER && it is LaserBlueprint) || (shot.kind == MISSILE && it is MissileBlueprint)) &&
+                        it.projectile == shot.image && shot.damage.matches(it) &&
+                        shot.speed == (it.speed ?: if (it is LaserBlueprint) 60 else 35) * 1000
                 }
-            }
+                when (val blueprint = compatible.firstOrNull { it.explosion == shot.explosion } ?: compatible.firstOrNull()) {
+                    is LaserBlueprint -> blueprint.LaserProjectile(room)
+                    is MissileBlueprint -> blueprint.MissileProjectile(room)
+                    else -> {
+                        val heavy = player.sys.blueprintManager.getOrNull("LASER_HEAVY_1") as? LaserBlueprint
+                        if (shot.kind != LASER || owner != enemy || !data.nearbyShipIsFlagship || data.flagshipStage != 3 ||
+                            heavy?.projectile != shot.image || !shot.damage.matches(heavy, baseHull = 1)) continue
+                        PowerSurgeLaserProjectile(heavy, room)
+                    }
+                }
+            } ?: continue
             projectile.chainDamage = shot.damage.ion - projectile.type.ionDamage
             projectile.drawUnderShip = space != target
             if (shot.entryAngle in 0..360) {
@@ -132,7 +147,6 @@ internal object VanillaProjectiles {
             }
             if (shot.missed) projectile.restoreMiss()
             val goal = if (space == target) shot.goal else ConstPoint(shot.position.x, -5000)
-            if (shot.position.xf !in -800f..800f || shot.position.yf !in -800f..800f) continue
             projectile.restoreInFlightPath(shot.position, goal, space)
             space.projectiles += projectile
         }
@@ -146,7 +160,7 @@ internal object VanillaProjectiles {
         val ships = listOf(player, enemy)
         val shots = ships.flatMap { space ->
             space.projectiles.filterIsInstance<AbstractWeaponProjectile>().filter {
-                it.isInFlight && (it.type is LaserBlueprint || it.type is MissileBlueprint) &&
+                it.isInFlight && (it.type is LaserBlueprint || it.type is MissileBlueprint || it is FlakBlueprint.FlakProjectile) &&
                     it.targetShip in ships && !it.type.noSysDamage && !it.type.noPersonnelDamage
             }.map { space to it }
         }
@@ -161,13 +175,15 @@ internal object VanillaProjectiles {
         w: VanillaSaveByteWriter, ships: List<Ship>, space: Ship, shot: AbstractWeaponProjectile, id: Int,
     ) {
         val kind = if (shot is MissileBlueprint.MissileProjectile) MISSILE else LASER
+        val flak = shot as? FlakBlueprint.FlakProjectile
+        val decoy = flak?.isDecoy == true
         val target = shot.target.ship
         val destination = ships.indexOf(target)
         val owner = 1 - destination
         val current = ships.indexOf(space)
         val goal = shot.calculateTargetPosition()
         val pos = shot.position
-        val damage = shot.computeDamage()
+        val damage = if (decoy) Damage() else shot.computeDamage()
         val heading = if (space == target) atan2(goal.y - pos.yf, goal.x - pos.xf) else (-Math.PI / 2).toFloat()
 
         w.int(kind)
@@ -179,20 +195,21 @@ internal object VanillaProjectiles {
         w.int(goal.x * 1000); w.int(goal.y * 1000)
         w.int(angleUnits(heading))
         w.int(owner); w.int(id)
-        w.int(damage.hullDamage); w.int(shot.type.shieldPiercing)
+        w.int(damage.hullDamage); w.int(if (decoy) 0 else shot.type.shieldPiercing)
         w.int(damage.fireChance / 10); w.int(damage.breachChance / 10)
         w.int(damage.ionDamage); w.int(damage.pureSysDamage); w.int(damage.pureCrewDamage / 15)
         w.bool(damage.emptyRoomBonus > 0)
-        w.int(-1); w.int(if (kind == LASER) id else -1)
+        w.int(-1); w.int(if (kind == LASER && flak == null) id else -1)
         w.bool(damage.lockdown); w.bool(false)
         w.int(damage.stunChance / 10); w.int(damage.stunDuration)
         w.int(2000) // Lifetime in ticks.
         w.int(destination); w.int(current); w.int(destination)
         w.bool(false) // Dead.
-        w.string(shot.type.explosion.orEmpty()); w.string(shot.type.projectile.orEmpty())
+        w.string(shot.type.explosion.orEmpty()); w.string(flak?.flightImage ?: shot.type.projectile.orEmpty())
         w.bool(false); w.bool(false)
-        w.int(0); w.int(0); w.int(1000); w.int(0); w.int(0) // Impact animation.
-        w.bool(kind == LASER); w.bool(kind == LASER)
+        w.int(0); w.int(0); w.int(if (decoy) 250 else 1000); w.int(0); w.int(0) // Impact animation.
+        val animateFlight = kind == LASER && flak == null
+        w.bool(animateFlight); w.bool(animateFlight)
         w.int(0); w.int(0); w.int(1000); w.int(0); w.int(0) // Flight animation.
         w.int(0); w.int(0) // Previous frame's movement.
         w.bool(shot.isKnownMiss); w.bool(false)
@@ -201,8 +218,12 @@ internal object VanillaProjectiles {
         w.string(shot.type.missSounds?.names?.firstOrNull() ?: "miss")
         w.int(Math.toDegrees(shot.entryAngle.toDouble()).roundToInt().mod(360))
         w.bool(false); w.bool(false) // Dying, passed target.
-        w.int(if (kind == LASER) 4 else 1); w.bool(false) // Collision type, target indicator.
-        if (kind == LASER) repeat(2) { w.int(0) } // Spin.
+        w.int(if (flak != null) FLAK_COLLISION_TYPE else if (kind == LASER) 4 else 1)
+        w.bool(flak != null && owner == 0 && !decoy) // Target indicator.
+        if (kind == LASER) {
+            w.int(0) // Spin angle.
+            w.int(if (flak == null) 0 else 720000) // Spin speed.
+        }
     }
 
     private fun angleUnits(radians: Float): Int = (Math.toDegrees(radians.toDouble()) * 1000).roundToInt()
