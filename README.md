@@ -121,8 +121,8 @@ and the pause menu:
 **MODS** manages installed Slipstream mod files only. Its count includes enabled
 mod files, not the game speed button. Existing settings are kept when upgrading.
 
-This reorganization is not in the published plus.37 APK yet. In plus.37, game
-speed, updates, PC save folder and SEND LOG are still in **MODS**.
+Available from plus.38. In plus.37 and older, game speed, updates, PC save
+folder and SEND LOG are in **MODS**.
 
 ## Controls
 
