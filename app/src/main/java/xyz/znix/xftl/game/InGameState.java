@@ -419,9 +419,10 @@ public class InGameState extends MainGame.GameState {
         String shipEventId = beaconHoldsShip ? data.getBeacons().get(dataBeaconId).getShipEventId()
                 : data.getNearbyShip() == null ? null
                 : data.getNearbyShipIsFlagship() ? "LONG_FLEET"
-                : shipNameOf(data.getNearbyShip().getBlueprint());
+                : shipNameOf(data.getNearbyShip().getBlueprint(), currentBeacon.getEvent().getLoadShipName());
         if (shipEventId != null) {
-            spawnVanillaEnemy(shipEventId, beaconHoldsShip ? data.getBeacons().get(dataBeaconId).getShipEventSeed() : 0);
+            spawnVanillaEnemy(shipEventId, beaconHoldsShip ? data.getBeacons().get(dataBeaconId).getShipEventSeed()
+                    : data.getEventShipSeed());
             // Our map can differ from the save's (the last stand), which puts
             // the player on another beacon than the one holding this event:
             // an export has to name it there too, or the next import has no enemy.
@@ -526,7 +527,16 @@ public class InGameState extends MainGame.GameState {
     }
 
     /** The name of a ship spec that can be this blueprint, for a ship with no event of its own. */
-    private String shipNameOf(String blueprint) {
+    private String shipNameOf(String blueprint, String preferred) {
+        // The beacon's event's own ship first (a slaver that is still neutral):
+        // other ships can have the same blueprint.
+        if (preferred != null && eventManager.hasShip(preferred)) {
+            for (Blueprint candidate : eventManager.getShip(preferred).getAutoBlueprint().list()) {
+                if (candidate.getName().equals(blueprint)) {
+                    return preferred;
+                }
+            }
+        }
         for (EnemyShipSpec spec : eventManager.getShips()) {
             for (Blueprint candidate : spec.getAutoBlueprint().list()) {
                 if (candidate.getName().equals(blueprint)) {
@@ -2630,6 +2640,9 @@ public class InGameState extends MainGame.GameState {
         // We can finally load out our current beacon.
         currentBeacon = SaveUtil.INSTANCE.getRefImmediate(root, "currentBeacon", refs, Beacon.class);
         Objects.requireNonNull(currentBeacon);
+        if (shipUI != null) {
+            shipUI.restoreVanillaRolls();
+        }
 
         // Load in the previous enemy
         if (overrideCurrentBeacon != null) {

@@ -184,6 +184,13 @@ class Beacon(
     var vanillaSeen: Boolean = false
 
     /**
+     * What vanilla's random draws decided for this beacon's event when the
+     * sector was made (prices, rewards, texts and event list picks), or null
+     * for an event vanilla didn't make. See [DialogueWindow].
+     */
+    var vanillaRolls: VanillaEventWalker.Rolled? = null
+
+    /**
      * The event a vanilla save had spawn the ship here, for when the run is
      * exported again: the beacon's own event's name can't always load it.
      */
@@ -282,6 +289,7 @@ class Beacon(
         SaveUtil.addTagBoolIfTrue(elem, "inNebula", inNebula)
         SaveUtil.addTagBoolIfTrue(elem, "vanillaSeen", vanillaSeen)
         vanillaShipEvent?.let { SaveUtil.addTag(elem, "vanillaShipEvent", it) }
+        vanillaRolls?.let { SaveUtil.addTag(elem, "vanillaRolls", it.encode()) }
         vanillaEnvironment?.let { SaveUtil.addTag(elem, "vanillaEnvironment", it.name) }
         SaveUtil.addTagBoolIfTrue(elem, "overtaken", isOvertaken)
         SaveUtil.addTagBoolIfTrue(elem, "underAttack", isUnderAttack)
@@ -354,6 +362,7 @@ class Beacon(
             beacon.inNebula = SaveUtil.getOptionalTagBool(elem, "inNebula") ?: false
             beacon.vanillaSeen = SaveUtil.getOptionalTagBool(elem, "vanillaSeen") ?: false
             beacon.vanillaShipEvent = SaveUtil.getOptionalTag(elem, "vanillaShipEvent")
+            beacon.vanillaRolls = SaveUtil.getOptionalTag(elem, "vanillaRolls")?.let { VanillaEventWalker.Rolled.parse(it) }
             beacon.vanillaEnvironment = SaveUtil.getOptionalTag(elem, "vanillaEnvironment")?.let(EnvironmentType::valueOf)
             beacon.isOvertaken = SaveUtil.getOptionalTagBool(elem, "overtaken") ?: false
             beacon.isUnderAttack = SaveUtil.getOptionalTagBool(elem, "underAttack") ?: false

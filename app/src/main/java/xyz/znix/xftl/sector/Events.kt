@@ -311,9 +311,13 @@ class Event(
     /**
      * Evaluate all the random values in this event's rewards, and pack them into a ResourceSet
      */
-    fun resolveResources(game: InGameState, rand: Random): ResourceSet {
-        // The plain resources (fuel, missiles, etc)
-        val resourcesGained = ResourceSet(itemsModify.mapValues { it.value.random(rand) })
+    fun resolveResources(game: InGameState, rand: Random, rolled: VanillaEventWalker.Rolled? = null): ResourceSet {
+        // The plain resources (fuel, missiles, etc), as vanilla rolled them
+        // when it made the event if it did
+        val resourcesGained = ResourceSet(itemsModify.mapValues { (resource, range) ->
+            val index = VanillaEventWalker.Rolled.ITEMS.indexOf(resource.name.lowercase())
+            if (rolled != null && index >= 0) rolled.items[index] else range.random(rand)
+        })
 
         // Add all the blueprints
         resourcesGained.items += blueprintRewards.map { name ->

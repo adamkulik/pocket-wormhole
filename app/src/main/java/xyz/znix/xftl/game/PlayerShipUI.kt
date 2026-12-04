@@ -2496,6 +2496,11 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
     val vanillaEventWindow: Pair<String, List<Int>>?
         get() = (currentWindow as? DialogueWindow)?.vanillaWindow()
 
+    /** See [DialogueWindow.restoreVanillaRolls]. */
+    fun restoreVanillaRolls() {
+        (currentWindow as? DialogueWindow)?.restoreVanillaRolls()
+    }
+
     fun showSyntheticDialogue(syntheticEvent: DialogueWindow.SyntheticEvent) {
         var dialogue = currentWindow as? DialogueWindow
 

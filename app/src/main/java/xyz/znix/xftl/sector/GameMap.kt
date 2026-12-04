@@ -312,6 +312,10 @@ class GameMap private constructor(df: Datafile, private val eventManager: EventM
             }
         }
         val sector = Sector(sectorInfo, layout, seed, events)
+        for ((i, b) in layout.beacons.withIndex()) {
+            if (b === layout.start && sectorInfo.columnNumber == 0) continue
+            sector.beacons[i].vanillaRolls = b.event?.rolled
+        }
         layout.flagship?.let { f ->
             sector.bosses.add(FlagshipBoss(sector, game, sector.beacons[layout.beacons.indexOf(f)]))
         }
