@@ -149,6 +149,12 @@ public class InGameState extends MainGame.GameState {
     private int scoreCrewHired;
 
     /**
+     * The choices taken in the current beacon's event, each an index into
+     * its event's choices, which vanilla saves (see DialogueWindow).
+     */
+    private List<Integer> eventChoices = List.of();
+
+    /**
      * The encounter tail bytes from a vanilla save this run was imported
      * from, preserved verbatim by the vanilla-format writer (vanilla hangs
      * on tails we invent). Null for runs that started in this engine.
@@ -493,6 +499,13 @@ public class InGameState extends MainGame.GameState {
             VanillaDrones.restoreFlights(enemy, data.getNearbyShip(), ships);
         }
         VanillaProjectiles.restore(data, player, data.getNearbyShip() != null ? enemy : null);
+
+        // The event window vanilla was showing, as it was: nothing chosen
+        // before it is applied again.
+        eventChoices = List.copyOf(data.getEventChoices());
+        if (!data.getEventText().isEmpty() && shipUI != null && currentBeacon.getEvent() != null) {
+            shipUI.resumeVanillaEvent(currentBeacon.getEvent(), data.getEventChoices(), data.getEventText());
+        }
         VanillaWeaponQueues.restore(data, player, data.getNearbyShip() != null ? enemy : null);
 
         for (Beacon beacon : sector.getBeacons()) {
@@ -2431,6 +2444,7 @@ public class InGameState extends MainGame.GameState {
         root.setAttribute("scoreBeacons", Integer.toString(scoreBeaconsVisited));
         root.setAttribute("scoreShips", Integer.toString(scoreShipsDefeated));
         root.setAttribute("scoreCrewHired", Integer.toString(scoreCrewHired));
+        root.setAttribute("eventChoices", eventChoices.stream().map(String::valueOf).collect(Collectors.joining(",")));
 
         ObjectRefs refs = new ObjectRefs();
         Sector sector = currentBeacon.getSector();
@@ -2540,6 +2554,10 @@ public class InGameState extends MainGame.GameState {
         String scoreShips = root.getAttributeValue("scoreShips");
         if (scoreShips != null)
             scoreShipsDefeated = Integer.parseInt(scoreShips);
+        String savedChoices = root.getAttributeValue("eventChoices");
+        if (savedChoices != null && !savedChoices.isEmpty()) {
+            eventChoices = Arrays.stream(savedChoices.split(",")).map(Integer::valueOf).toList();
+        }
         String crewHired = root.getAttributeValue("scoreCrewHired");
         if (crewHired != null)
             scoreCrewHired = Integer.parseInt(crewHired);
@@ -3708,6 +3726,14 @@ public class InGameState extends MainGame.GameState {
         if (shipUI != null) {
             shipUI.showEventDialogue(event, seed, firstRunTip);
         }
+    }
+
+    public List<Integer> getEventChoices() {
+        return eventChoices;
+    }
+
+    public void setEventChoices(List<Integer> choices) {
+        eventChoices = List.copyOf(choices);
     }
 
     public boolean isPlayerCrewFull() {

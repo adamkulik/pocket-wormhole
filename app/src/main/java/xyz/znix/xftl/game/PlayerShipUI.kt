@@ -2479,6 +2479,23 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
         }
     }
 
+    /**
+     * Opens the window an imported vanilla save was showing, without what
+     * the windows before it did; false if the event has no such window.
+     */
+    fun resumeVanillaEvent(root: Event, path: List<Int>, textId: String): Boolean {
+        currentWindow = try {
+            DialogueWindow(game, ship, root, path, textId, this::eventDialogueClosed)
+        } catch (e: IllegalArgumentException) {
+            return false
+        }
+        return true
+    }
+
+    /** The open beacon event window as vanilla saves it (see [DialogueWindow.vanillaWindow]). */
+    val vanillaEventWindow: Pair<String, List<Int>>?
+        get() = (currentWindow as? DialogueWindow)?.vanillaWindow()
+
     fun showSyntheticDialogue(syntheticEvent: DialogueWindow.SyntheticEvent) {
         var dialogue = currentWindow as? DialogueWindow
 

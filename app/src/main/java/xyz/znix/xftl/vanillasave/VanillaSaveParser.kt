@@ -59,6 +59,15 @@ class VanillaSaveData {
      */
     var nearbyShip: ShipData? = null
     var nearbyShipIsFlagship: Boolean = false
+
+    /**
+     * The beacon's event window: the text vanilla shows ("" with none open),
+     * the choices taken from the event's first window, and whether the
+     * event is done with (vanilla's unknown_alpha).
+     */
+    var eventText: String = ""
+    var eventChoices: List<Int> = emptyList()
+    var eventDone: Boolean = false
     internal var projectiles: List<VanillaProjectiles.Shot> = emptyList()
 
     // The current beacon's hazards
@@ -419,12 +428,12 @@ object VanillaSaveParser {
         // the text, the affected crew seed and the choices made
         r.int()
         repeat(6) { r.string() }
-        r.int()
-        r.string()
+        out.eventDone = r.int() != 0
+        out.eventText = r.string()
         r.int()
         val choices = r.int()
         check(choices in 0..64) { "bad encounter" }
-        repeat(choices) { r.int() }
+        out.eventChoices = List(choices) { r.int() }
 
         if (r.bool()) readNearbyShipItself(r, out, layoutFor, artilleryOf)
 
