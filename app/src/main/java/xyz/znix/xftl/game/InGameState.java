@@ -41,6 +41,7 @@ import xyz.znix.xftl.vanillasave.VanillaSaveData;
 import xyz.znix.xftl.vanillasave.VanillaSaveApplier;
 import xyz.znix.xftl.vanillasave.VanillaSaveFormat;
 import xyz.znix.xftl.vanillasave.VanillaProjectiles;
+import xyz.znix.xftl.vanillasave.VanillaWeaponQueues;
 import kotlin.Triple;
 
 import java.io.IOException;
@@ -487,6 +488,7 @@ public class InGameState extends MainGame.GameState {
             restoreVanillaMindControl(enemy, data.getNearbyShip(), player, data.getShip(), player);
         }
         VanillaProjectiles.restore(data, player, data.getNearbyShip() != null ? enemy : null);
+        VanillaWeaponQueues.restore(data, player, data.getNearbyShip() != null ? enemy : null);
 
         for (Beacon beacon : sector.getBeacons()) {
             if (beacon.getShip() != null)

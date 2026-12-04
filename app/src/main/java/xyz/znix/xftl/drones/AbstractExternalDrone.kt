@@ -4,6 +4,7 @@ import org.jdom2.Element
 import xyz.znix.xftl.*
 import xyz.znix.xftl.augments.AugmentBlueprint
 import xyz.znix.xftl.game.InGameState
+import xyz.znix.xftl.math.ConstFPoint
 import xyz.znix.xftl.math.ConstPoint
 import xyz.znix.xftl.math.FPoint
 import xyz.znix.xftl.math.IPoint
@@ -524,6 +525,7 @@ class CombatFlightController(drone: AbstractExternalDrone) : DroneFlightControll
     override val pixelAligned: Boolean get() = false
 
     private var nextDestination: IPoint = ConstPoint.ZERO
+    internal val waypoint: IPoint get() = nextDestination
     private var currentDestAngle: Float = 0f // In radians
 
     // We'll use this quite a bit
@@ -564,6 +566,23 @@ class CombatFlightController(drone: AbstractExternalDrone) : DroneFlightControll
      * The point the drone will face when it next stops.
      */
     var nextStopTarget: IPoint = ConstPoint.ZERO
+
+    internal fun holdPosition(at: ConstFPoint, waypoint: IPoint?) {
+        position.xf = at.xf
+        position.yf = at.yf
+        if (waypoint != null && waypoint.distToSq(at) > 1) {
+            nextDestination = ConstPoint(waypoint.x, waypoint.y)
+            currentDestAngle = atan2(
+                (waypoint.y - ship.shieldOrigin.y).f / shieldSize.y,
+                (waypoint.x - ship.shieldOrigin.x).f / shieldSize.x,
+            )
+            if (currentDestAngle < 0f) currentDestAngle += TWO_PI
+        }
+        vel.xf = 0f
+        vel.yf = 0f
+        pauseTimer = pauseStopTime
+        paused = true
+    }
 
     override fun init() {
         shieldSize = ship.shieldHalfSize

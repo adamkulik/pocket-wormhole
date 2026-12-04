@@ -52,7 +52,7 @@ class BeamBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
     internal data class ActiveSwipe(
         val source: Ship, val aim: SelectedTarget.BeamAim, val origin: ConstPoint,
         val progress: Float, val pixelsPerSecond: Float, val damage: Damage, val lastContact: IPoint?,
-        val hullDamageThroughShields: Int?,
+        val hullDamageThroughShields: Int?, val superShieldReady: Boolean,
     )
 
     inner class BeamInstance(ship: Ship) : AbstractWeaponInstance(this, ship) {
@@ -497,21 +497,33 @@ class BeamBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
         }
 
         internal fun activeSwipe(): ActiveSwipe? {
-            val aim = target?.takeIf { isBeamOn && !isOnDrone && it.length > 0 && firingTime < fireDuration }
+            if (!isBeamOn) return null
+            return swipe()
+        }
+
+        internal fun pendingSwipe(): Pair<ActiveSwipe, Float>? {
+            if (!isFiring || isBeamOn || isOnDrone) return null
+            return swipe()?.let { it to preFireDuration - attackTimer }
+        }
+
+        private fun swipe(): ActiveSwipe? {
+            val aim = target?.takeIf { it.length > 0 && firingTime < fireDuration }
                 ?: return null
             return ActiveSwipe(ship, aim, ConstPoint(originPos), firingTime / fireDuration,
-                aim.length / fireDuration, computeDamage(), lastContact, computeDamageWithShields(aim.targetShip)?.hullDamage)
+                aim.length / fireDuration, computeDamage(), lastContact, computeDamageWithShields(aim.targetShip)?.hullDamage,
+                superShieldReady)
         }
 
         internal fun resumeSwipe(
             aim: SelectedTarget.BeamAim, origin: IPoint, progress: Float, pixelsPerSecond: Float,
-            lastContact: IPoint?,
+            lastContact: IPoint?, shieldReady: Boolean, delay: Float,
         ) {
             aim.updateHitRooms()
             target = aim
             originPos.set(origin)
             fireDuration = aim.length / pixelsPerSecond
-            attackTimer = preFireDuration + progress * fireDuration
+            attackTimer = preFireDuration + progress * fireDuration - delay
+            superShieldReady = shieldReady
 
             // The first sample must be at or beyond the saved contact. A fractional
             // tip on a tile boundary can round back a pixel in pointAtTime.
@@ -527,7 +539,7 @@ class BeamBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
                 lastPos.set(contactCell)
                 lastRoomId = aim.targetShip.shipToRoomPos(lastPos)?.room?.id
             }
-            aim.targetShip.inboundBeams.add(this)
+            if (!isOnDrone) aim.targetShip.inboundBeams.add(this)
         }
 
         /**

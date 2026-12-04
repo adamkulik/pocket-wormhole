@@ -19,6 +19,7 @@ import kotlin.math.max
 class Artillery(blueprint: SystemBlueprint) : MainSystem(blueprint) {
 
     private lateinit var weapon: AbstractWeaponInstance
+    internal val transferWeapon get() = weapon
 
     internal val poweredBeam: BeamBlueprint.BeamInstance?
         get() = if (powerSupplied > 0) weapon as? BeamBlueprint.BeamInstance else null

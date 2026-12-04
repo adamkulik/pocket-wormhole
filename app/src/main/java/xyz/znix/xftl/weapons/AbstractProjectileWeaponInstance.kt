@@ -34,7 +34,33 @@ abstract class AbstractProjectileWeaponInstance(type: AbstractWeaponBlueprint, s
     private var firingChainCount: Int = 0
 
     private var firingAnimationTimer: Float = 0f
-    protected var waitingToFireAt: Room? = null
+    private var waitingToFireAt: Room? = null
+    private val resumedShots = ArrayDeque<AbstractWeaponProjectile>()
+    private var nextLaunch = 0f
+
+    internal fun resumeVolley(shots: List<AbstractWeaponProjectile>, seconds: Float) {
+        if (shots.isEmpty()) return
+        resumedShots.addAll(shots)
+        nextLaunch = seconds
+        isFiring = true
+    }
+
+    /** Remaining rounds in launch order, with time to the next release. */
+    internal fun pendingVolley(): Pair<List<AbstractWeaponProjectile>, Float>? {
+        if (resumedShots.isNotEmpty()) return resumedShots.toList() to nextLaunch
+        val remaining = listOfNotNull(waitingToFireAt) + targets.asReversed()
+        if (!isFiring || remaining.isEmpty()) return null
+        val shots = remaining.flatMapIndexed { index, room ->
+            val shotIndex = shotsFired + index + if (waitingToFireAt == null) 1 else 0
+            makeProjectiles(room).onEach { preparePath(it, shotIndex / type.shots) }
+        }
+        val next = if (waitingToFireAt == null) Animations.PROJECTILE_WEAPON_FIRE_TIME else 0f
+        return shots to (next + releaseTime() - firingAnimationTimer).coerceAtLeast(0f)
+    }
+
+    private fun releaseTime(): Float = totalAnimationTime *
+        (animation.fireFrame - animation.chargedFrame).coerceAtLeast(0) /
+        (animation.length - animation.chargedFrame).coerceAtLeast(1)
 
     // To support weapons that fire multiple shots per charge (assuming
     // a mod adds one), we have to divide out the number of shots to get
@@ -73,6 +99,21 @@ abstract class AbstractProjectileWeaponInstance(type: AbstractWeaponBlueprint, s
         // If we're powered off, instantly stop firing.
         if (!isPowered) {
             stopFiring()
+            return
+        }
+
+        if (resumedShots.isNotEmpty()) {
+            if (dt == 0f) return
+            nextLaunch -= dt
+            val roundSize = (type as? FlakBlueprint)?.roundSize?.coerceAtLeast(1) ?: 1
+            while (nextLaunch <= 0f && resumedShots.isNotEmpty()) {
+                repeat(minOf(roundSize, resumedShots.size)) {
+                    ship.projectiles += resumedShots.removeFirst()
+                }
+                type.launchSounds?.get()?.play()
+                nextLaunch += Animations.PROJECTILE_WEAPON_FIRE_TIME
+            }
+            if (resumedShots.isEmpty()) stopFiring()
             return
         }
 
@@ -125,30 +166,37 @@ abstract class AbstractProjectileWeaponInstance(type: AbstractWeaponBlueprint, s
         }
     }
 
-    protected open fun fireFrameHit() {
-        val projectile = buildProjectile(waitingToFireAt!!)
+    private fun fireFrameHit() {
+        for (projectile in makeProjectiles(waitingToFireAt!!)) launchProjectile(projectile)
+        type.launchSounds?.get()?.play()
+    }
+
+    protected open fun makeProjectiles(target: Room): List<AbstractWeaponProjectile> {
+        val projectile = buildProjectile(target)
         projectile.entryAngle = entryAngle
-        launchProjectile(projectile)
 
         // For the chain ion, mark the projectile as doing more damage
         if (type.boost?.type == AbstractWeaponBlueprint.BoostType.DAMAGE) {
             projectile.chainDamage = (type.boost.perShot * firingChainCount).toInt()
         }
 
-        type.launchSounds?.get()?.play()
+        return listOf(projectile)
     }
 
-    protected fun launchProjectile(projectile: AbstractProjectile) {
+    private fun launchProjectile(projectile: AbstractProjectile) {
+        preparePath(projectile, chargeIndex)
+        ship.projectiles += projectile
+    }
+
+    private fun preparePath(projectile: AbstractProjectile, charge: Int) {
         // Charge weapons shift a bit on each launch.
-        val spawnPos = projectileSpawnPos + projectileSpawnChargeOffset * chargeIndex
+        val spawnPos = projectileSpawnPos + projectileSpawnChargeOffset * charge
 
         // Depending on whether we're the player or enemy ship, we need
         // to fly in different directions as they're angled differently.
         val endPos = spawnPos + ship.weaponFireDirection * 5000
 
         projectile.setInitialPath(spawnPos, endPos)
-
-        ship.projectiles += projectile
     }
 
     override fun fire(targetSource: () -> Room) {
@@ -218,12 +266,14 @@ abstract class AbstractProjectileWeaponInstance(type: AbstractWeaponBlueprint, s
         // Whatever we were firing at was left behind at the previous beacon
         // (GitHub issue #55).
         stopFiring()
-        waitingToFireAt = null
     }
 
-    protected fun stopFiring() {
+    private fun stopFiring() {
         isFiring = false
         targets.clear()
+        waitingToFireAt = null
+        resumedShots.clear()
+        nextLaunch = 0f
 
         // Save space in the savefile, as these aren't written if they're zero.
         entryAngle = 0f
@@ -247,6 +297,13 @@ abstract class AbstractProjectileWeaponInstance(type: AbstractWeaponBlueprint, s
         SaveUtil.addTagFloat(elem, "fireAnimationTimer", firingAnimationTimer, 0f)
         SaveUtil.addTagInt(elem, "shotsFired", shotsFired, 0)
         SaveUtil.addTagInt(elem, "firingChainCount", firingChainCount, 0)
+        SaveUtil.addTagFloat(elem, "nextLaunch", nextLaunch, 0f)
+        for (shot in resumedShots) {
+            if (!refs.contains(shot.target.ship)) continue
+            val shotElem = Element("resumedShot")
+            shot.saveToXML(shotElem, refs)
+            elem.addContent(shotElem)
+        }
 
         for (target in targets) {
             // Drop aims at ships that are no longer part of the save.
@@ -268,6 +325,10 @@ abstract class AbstractProjectileWeaponInstance(type: AbstractWeaponBlueprint, s
         isFiring = SaveUtil.getOptionalTagBool(elem, "isFiring") ?: false
         shotsFired = SaveUtil.getOptionalTagInt(elem, "shotsFired") ?: 0
         firingChainCount = SaveUtil.getOptionalTagInt(elem, "firingChainCount") ?: 0
+        nextLaunch = SaveUtil.getOptionalTagFloat(elem, "nextLaunch") ?: 0f
+        for (shotElem in elem.getChildren("resumedShot")) {
+            type.loadProjectileFromXML(ship.sys, shotElem, refs) { resumedShots += it as AbstractWeaponProjectile }
+        }
 
         val waitingToFireAtElem = elem.getChild("waitingToFireAt")
         if (waitingToFireAtElem != null) {
