@@ -85,6 +85,15 @@ abstract class AbstractSystem(val blueprint: SystemBlueprint) {
     val isIonised: Boolean get() = ionTimer > 0
 
     /**
+     * End a cooldown early: the ion timer set by a system's cooldown, as
+     * opposed to real ion damage (which also sets [ionPowerLimit]).
+     */
+    fun clearCooldown() {
+        if (ionPowerLimit == null)
+            ionTimer = 0f
+    }
+
+    /**
      * If non-null, this is the hacking system that's attacking this system.
      */
     var hackedBy: Hacking? = null
@@ -272,8 +281,11 @@ abstract class AbstractSystem(val blueprint: SystemBlueprint) {
     fun repair(progress: Float): Boolean {
         var modifiedProgress = progress
 
-        // If a system is hacked, repairs run at half-speed
-        if (hackedBy?.isPoweredUp == true) {
+        // Repairs run at half-speed while a hacking drone is attached,
+        // powered or not (wiki, Hacking: a passive effect of the attached
+        // drone, apart from the "additional passive effects if the Hacking
+        // system is powered").
+        if (hackedBy?.isDroneAttached == true) {
             modifiedProgress /= 2f
         }
 

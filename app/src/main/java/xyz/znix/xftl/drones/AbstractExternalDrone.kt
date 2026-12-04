@@ -2,7 +2,9 @@ package xyz.znix.xftl.drones
 
 import org.jdom2.Element
 import xyz.znix.xftl.*
+import xyz.znix.xftl.augments.AugmentBlueprint
 import xyz.znix.xftl.game.InGameState
+import xyz.znix.xftl.math.ConstFPoint
 import xyz.znix.xftl.math.ConstPoint
 import xyz.znix.xftl.math.FPoint
 import xyz.znix.xftl.math.IPoint
@@ -107,7 +109,7 @@ abstract class AbstractExternalDrone(
         // If the drone disappears (for example, when jumping) then don't
         // leave it as being active, as that prevents it from being used again.
         if (!targetShip.externalDrones.contains(this)) {
-            removeInstance()
+            removeRecovered()
         }
 
         if (isRunning) {
@@ -153,8 +155,22 @@ abstract class AbstractExternalDrone(
 
         // TODO don't explode in the case of enemy combat drones when
         //  the enemy ship surrenders.
-        removeInstance()
+        removeRecovered()
         targetShip.externalDrones.remove(this)
+    }
+
+    /**
+     * Remove a drone that's leaving without being destroyed: the fight it
+     * was sent to is over, or its ship jumped away. With the Drone Recovery
+     * Arm its drone part comes back (wiki: "Non-destroyed drones will be
+     * retrieved when jumping, allowing their parts to be reused" - combat
+     * drones after the fight, defense drones on the jump). Only external
+     * drones are recovered, not boarding drones or ion intruders.
+     */
+    private fun removeRecovered() {
+        if (ownerShip.hasAugment(AugmentBlueprint.DRONE_RECOVERY))
+            ownerShip.dronesCount++
+        removeInstance()
     }
 
     /**
@@ -509,6 +525,7 @@ class CombatFlightController(drone: AbstractExternalDrone) : DroneFlightControll
     override val pixelAligned: Boolean get() = false
 
     private var nextDestination: IPoint = ConstPoint.ZERO
+    internal val waypoint: IPoint get() = nextDestination
     private var currentDestAngle: Float = 0f // In radians
 
     // We'll use this quite a bit
@@ -549,6 +566,48 @@ class CombatFlightController(drone: AbstractExternalDrone) : DroneFlightControll
      * The point the drone will face when it next stops.
      */
     var nextStopTarget: IPoint = ConstPoint.ZERO
+
+    internal fun holdPosition(at: ConstFPoint, waypoint: IPoint?) {
+        position.xf = at.xf
+        position.yf = at.yf
+        if (waypoint != null && waypoint.distToSq(at) > 1) {
+            nextDestination = ConstPoint(waypoint.x, waypoint.y)
+            currentDestAngle = atan2(
+                (waypoint.y - ship.shieldOrigin.y).f / shieldSize.y,
+                (waypoint.x - ship.shieldOrigin.x).f / shieldSize.x,
+            )
+            if (currentDestAngle < 0f) currentDestAngle += TWO_PI
+        }
+        vel.xf = 0f
+        vel.yf = 0f
+        pauseTimer = pauseStopTime
+        paused = true
+    }
+
+    /**
+     * Carries on a flight from a vanilla save: the drone is at [at] and
+     * flying towards [waypoint], where it will stop and fire.
+     */
+    internal fun resumeFlight(at: ConstFPoint, waypoint: IPoint) {
+        position.xf = at.xf
+        position.yf = at.yf
+        nextDestination = ConstPoint(waypoint.x, waypoint.y)
+        currentDestAngle = atan2(
+            (waypoint.y - ship.shieldOrigin.y).f / shieldSize.y,
+            (waypoint.x - ship.shieldOrigin.x).f / shieldSize.x,
+        )
+        if (currentDestAngle < 0f) currentDestAngle += TWO_PI
+        val dx = waypoint.x - at.xf
+        val dy = waypoint.y - at.yf
+        val distance = sqrt(dx * dx + dy * dy)
+        if (distance > 0f) {
+            vel.xf = dx / distance * typeSpeed
+            vel.yf = dy / distance * typeSpeed
+        }
+        rotation = getAngleFrom(nextDestination, nextStopTarget)
+        pauseTimer = 0f
+        paused = false
+    }
 
     override fun init() {
         shieldSize = ship.shieldHalfSize

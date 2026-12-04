@@ -13,6 +13,10 @@ import xyz.znix.xftl.weapons.DroneBlueprint
 import kotlin.math.max
 
 class Drones(blueprint: SystemBlueprint) : MainSystem(blueprint) {
+    // The power manager turns the last items off when the ship can't
+    // supply them, and lowers the selection to match.
+    override val dropsPowerWhenStarved: Boolean get() = false
+
     override val sortingType: SortingType get() = SortingType.DRONES
 
     val drones = ArrayList<DroneInfo?>()
@@ -99,6 +103,17 @@ class Drones(blueprint: SystemBlueprint) : MainSystem(blueprint) {
     fun setDronePower(slot: Int, power: Boolean): Boolean {
         allowDroneDeploy = drones[slot]
         return powerManager.setItemPower(slot, power)
+    }
+
+    /**
+     * Turn on a drone that was already deployed when a run was saved in
+     * vanilla's format: it comes back launched, and costs no drone part.
+     */
+    fun restoreDeployedDrone(slot: Int) {
+        val parts = ship.dronesCount
+        ship.dronesCount = max(parts, 1)
+        setDronePower(slot, true)
+        ship.dronesCount = parts
     }
 
     private fun setDronePowerInternal(slot: Int, power: Boolean) {

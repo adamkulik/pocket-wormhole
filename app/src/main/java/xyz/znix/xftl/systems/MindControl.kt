@@ -52,6 +52,13 @@ class MindControl(blueprint: SystemBlueprint) : MainSystem(blueprint) {
             }
         }
 
+    override fun onJump() {
+        super.onJump()
+
+        // "Mind Control's cooldown is immediately reset by an FTL jump" (wiki).
+        clearCooldown()
+    }
+
     override fun update(dt: Float) {
         super.update(dt)
 
@@ -125,6 +132,13 @@ class MindControl(blueprint: SystemBlueprint) : MainSystem(blueprint) {
             switchToCooldown()
             return
         }
+    }
+
+    /** Takes hold of [crew] with [left] seconds to go, as a loaded vanilla save had it. */
+    fun restoreControl(crew: LivingCrew, left: Float) {
+        crew.mindControlledBy = this
+        controlledCrew = crew
+        timeRemaining = left
     }
 
     fun isControlling(crew: LivingCrew): Boolean {

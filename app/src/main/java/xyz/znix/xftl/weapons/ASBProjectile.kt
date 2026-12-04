@@ -4,6 +4,9 @@ import org.jdom2.Element
 import xyz.znix.xftl.FTLAnimation
 import xyz.znix.xftl.Ship
 import xyz.znix.xftl.layout.Room
+import xyz.znix.xftl.math.ConstFPoint
+import xyz.znix.xftl.math.FPoint
+import xyz.znix.xftl.math.IPoint
 import xyz.znix.xftl.random
 import xyz.znix.xftl.rendering.Graphics
 import xyz.znix.xftl.savegame.ObjectRefs
@@ -68,12 +71,16 @@ class ASBProjectile(target: Room, val isReal: Boolean) : AbstractWeaponProjectil
 
     // Distance from the spawn point to the target, for the accel curve.
     private var startDist = 0f
+    private var launchPoint: ConstFPoint? = null
+
+    internal val launchPosition: FPoint get() = launchPoint ?: position
+    internal var impactPoint: IPoint = target.pixelCentre
+
+    override fun calculateTargetPosition(): IPoint = impactPoint
 
     // Distance from the spawn point to the ship-space exit along our
     // heading, captured on the first update - the scale curve runs over
-    // the FULL screen-crossing, not just the approach leg. (After a
-    // mid-flight save/load this re-captures the remaining distance, so
-    // the curve restarts - bolts are never actually resumed mid-flight.)
+    // the FULL screen-crossing, not just the approach leg.
     private var totalTravelDist = 0f
 
     // The collision-grace period: dead projectiles pending removal sit at
@@ -128,16 +135,26 @@ class ASBProjectile(target: Room, val isReal: Boolean) : AbstractWeaponProjectil
     override fun update(dt: Float, currentSpace: Ship) {
         framesSinceSpawn++
 
-        if (startDist <= 0f) {
-            val dx = targetPos.x - pos.xf
-            val dy = targetPos.y - pos.yf
-            startDist = sqrt(dx * dx + dy * dy)
-            totalTravelDist = exitDistance()
+        if (launchPoint == null) {
+            restoreLaunchPosition(position)
         }
 
         anim.update(dt)
 
         super.update(dt, currentSpace)
+    }
+
+    internal fun restoreLaunchPosition(start: FPoint) {
+        launchPoint = ConstFPoint(start.xf, start.yf)
+        val dx = targetPos.x - start.xf
+        val dy = targetPos.y - start.yf
+        startDist = sqrt(dx * dx + dy * dy)
+        totalTravelDist = exitDistance() + (position - start).fLength
+    }
+
+    override fun onSwitchedToTarget() {
+        super.onSwitchedToTarget()
+        restoreLaunchPosition(position)
     }
 
     override fun crossedShieldLine() {
@@ -198,6 +215,19 @@ class ASBProjectile(target: Room, val isReal: Boolean) : AbstractWeaponProjectil
         super.saveToXML(elem, refs)
         SaveUtil.addRoomRef(elem, "target", refs, target)
         SaveUtil.addAttrBool(elem, "isReal", isReal)
+        if (!(impactPoint posEq target.pixelCentre)) SaveUtil.addPoint(elem, "impactPoint", impactPoint)
+        launchPoint?.let {
+            SaveUtil.addAttrFloat(elem, "launchX", it.xf)
+            SaveUtil.addAttrFloat(elem, "launchY", it.yf)
+        }
+    }
+
+    override fun loadPropertiesFromXML(elem: Element, refs: RefLoader) {
+        super.loadPropertiesFromXML(elem, refs)
+        if (elem.getChild("impactPoint") != null) impactPoint = SaveUtil.getPoint(elem, "impactPoint")
+        if (elem.getAttribute("launchX") != null && elem.getAttribute("launchY") != null) {
+            restoreLaunchPosition(ConstFPoint(SaveUtil.getAttrFloat(elem, "launchX"), SaveUtil.getAttrFloat(elem, "launchY")))
+        }
     }
 
     companion object {

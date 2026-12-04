@@ -24,6 +24,7 @@ class FlakBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
 
     private val projectileSpecs: List<ProjectileSpec>
     val projectileCount: Int
+    internal val roundSize: Int get() = projectileSpecs.sumOf { it.count }
 
     init {
         projectileSpecs = ArrayList()
@@ -40,6 +41,11 @@ class FlakBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
     }
 
     override fun buildInstance(ship: Ship): AbstractWeaponInstance = FlakInstance(ship)
+
+    internal fun restoreShard(room: Room, image: String, decoy: Boolean, impact: IPoint): FlakProjectile? {
+        val spec = projectileSpecs.firstOrNull { it.animation == image && it.fake == decoy } ?: return null
+        return FlakProjectile(room, spec, impact - room.pixelCentre)
+    }
 
     override fun loadProjectileFromXML(
         game: InGameState,
@@ -60,20 +66,8 @@ class FlakBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
 
         // TODO implement firing from drones, as some mods do this (notably IIRC Multiverse)
 
-        override fun fireFrameHit() {
-            for (spec in projectileSpecs) {
-                for (i in 0 until spec.count) {
-                    val projectile = FlakProjectile(waitingToFireAt!!, spec)
-
-                    // For the swarm missile this function will be called multiple
-                    // times, so we can't pick our own angle in this function.
-                    projectile.entryAngle = entryAngle
-
-                    launchProjectile(projectile)
-                }
-            }
-
-            type.launchSounds?.get()?.play()
+        override fun makeProjectiles(target: Room): List<AbstractWeaponProjectile> = projectileSpecs.flatMap { spec ->
+            List(spec.count) { FlakProjectile(target, spec).also { it.entryAngle = entryAngle } }
         }
 
         override fun fireFromArtillery(possibleTargets: List<Room>, origin: IPoint) {
@@ -101,12 +95,15 @@ class FlakBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
         }
     }
 
-    private inner class FlakProjectile(room: Room, val spec: ProjectileSpec) :
+    internal inner class FlakProjectile(room: Room, private val spec: ProjectileSpec, offset: IPoint? = null) :
         AbstractWeaponProjectile(this@FlakBlueprint, room) {
 
         private val animation = room.ship.sys.animations[spec.animation].startLooping(ship.sys)
 
         private var destinationOffset: IPoint
+
+        val flightImage: String get() = spec.animation
+        val isDecoy: Boolean get() = spec.fake
 
         // It seems to use the same initialisation code as a laser,
         // so it probably copies its default speed.
@@ -120,12 +117,11 @@ class FlakBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
             // Pick where in the circle this bit of flack will land
             // Put the random radius value in a square root so the
             // points don't clump up around the centre.
-            val angle = 2 * Math.PI * Random.nextFloat()
-            val randomRadius = radius * sqrt(Random.nextFloat())
-            destinationOffset = ConstPoint(
-                (randomRadius * cos(angle)).toInt(),
-                (randomRadius * sin(angle)).toInt()
-            )
+            destinationOffset = offset ?: run {
+                val angle = 2 * Math.PI * Random.nextFloat()
+                val randomRadius = radius * sqrt(Random.nextFloat())
+                ConstPoint((randomRadius * cos(angle)).toInt(), (randomRadius * sin(angle)).toInt())
+            }
         }
 
         override fun update(dt: Float, currentSpace: Ship) {
@@ -229,5 +225,5 @@ class FlakBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
     }
 
     // Corresponds to a <projectile> tag in the XML
-    private class ProjectileSpec(val specId: Int, val count: Int, val animation: String, val fake: Boolean)
+    internal class ProjectileSpec(val specId: Int, val count: Int, val animation: String, val fake: Boolean)
 }

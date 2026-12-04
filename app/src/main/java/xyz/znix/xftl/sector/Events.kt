@@ -23,7 +23,9 @@ import kotlin.random.Random
  * When this is to be used, [resolve] is called which provides a concrete event.
  */
 interface IEvent {
-    fun resolve(): Event
+    fun resolve(rand: Random): Event
+
+    fun resolve(): Event = resolve(Random.Default)
 
     val debugId: String
 }
@@ -304,14 +306,18 @@ class Event(
         }
     }
 
-    override fun resolve() = this
+    override fun resolve(rand: Random) = this
 
     /**
      * Evaluate all the random values in this event's rewards, and pack them into a ResourceSet
      */
-    fun resolveResources(game: InGameState, rand: Random): ResourceSet {
-        // The plain resources (fuel, missiles, etc)
-        val resourcesGained = ResourceSet(itemsModify.mapValues { it.value.random(rand) })
+    fun resolveResources(game: InGameState, rand: Random, rolled: VanillaEventWalker.Rolled? = null): ResourceSet {
+        // The plain resources (fuel, missiles, etc), as vanilla rolled them
+        // when it made the event if it did
+        val resourcesGained = ResourceSet(itemsModify.mapValues { (resource, range) ->
+            val index = VanillaEventWalker.Rolled.ITEMS.indexOf(resource.name.lowercase())
+            if (rolled != null && index >= 0) rolled.items[index] else range.random(rand)
+        })
 
         // Add all the blueprints
         resourcesGained.items += blueprintRewards.map { name ->
@@ -393,7 +399,15 @@ class Event(
         // Add the standard type/tier rewards - these are the standard results and most commonly used
         // eg destroying a ship usually gives STANDARD/MEDIUM rewards.
         if (autoRewards != null) {
-            val sector = game.currentBeacon.sector.sectorNumber + 1
+            // Vanilla's scrap rewards are a sector ahead on easy and a sector
+            // behind on hard (never before the first sector) - timed in
+            // vanilla FTL 1.6.14 at sectors 1, 3, 5 and 8 on each difficulty.
+            val difficultyShift = when (game.difficulty) {
+                Difficulty.EASY -> 1
+                Difficulty.NORMAL -> 0
+                Difficulty.HARD -> -1
+            }
+            val sector = (game.currentBeacon.sector.sectorNumber + difficultyShift).coerceAtLeast(0)
             val rewards = LootDropGenerator.generateRewards(game, rand, autoRewards.second, autoRewards.first, sector)
             resourcesGained += rewards
         }
@@ -435,7 +449,7 @@ enum class ASBTarget {
 class EventList(val name: String, events: List<Lazy<IEvent>>) : IEvent {
     val events by lazy { events.map { it.value } }
 
-    override fun resolve() = events.random().resolve()
+    override fun resolve(rand: Random) = events.random(rand).resolve(rand)
 
     override val debugId: String get() = name
 }
@@ -590,14 +604,20 @@ class Choice(val text: IEventText, lazyEvent: Lazy<IEvent>, elem: Element, val d
 
 interface IEventText {
     fun resolve(rand: Random): String
+
+    /** The id of the text [resolve] picks with the same [rand], as vanilla saves it. */
+    fun resolveId(rand: Random): String?
 }
 
 class TextList(val name: String, val items: List<IEventText>) : IEventText {
     override fun resolve(rand: Random): String = items.random(rand).resolve(rand)
+    override fun resolveId(rand: Random): String? = items.random(rand).resolveId(rand)
 }
 
-class EventText(val localised: String) : IEventText {
+/** [id] is the text's id in the text files, if it has one (vanilla saves name texts by id). */
+class EventText(val localised: String, val id: String? = null) : IEventText {
     override fun resolve(rand: Random): String = localised
+    override fun resolveId(rand: Random): String? = id
 
     // TODO handle the 'planet' and 'back' image names
 }

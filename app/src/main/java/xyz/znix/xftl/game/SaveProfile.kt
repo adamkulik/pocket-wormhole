@@ -71,6 +71,77 @@ class SaveProfile private constructor() {
         }
 
     /**
+     * Whether the game speed button is shown. It's not a vanilla feature,
+     * and some players count speeding up as cheating, so it's off unless
+     * turned on in OPTIONS / GAMEPLAY.
+     */
+    var gameSpeedButton = false
+        set(value) {
+            field = value
+            markDirty()
+        }
+
+    /**
+     * Every ship is playable (UNLOCK ALL in the STATS panel), without
+     * recording them as unlocked: turning it off again leaves only the
+     * ships really unlocked, and exports don't include the others.
+     */
+    var allShipsUnlocked = false
+        set(value) {
+            field = value
+            markDirty()
+        }
+
+    /** The fastest the game speed button goes, picked in OPTIONS / GAMEPLAY. */
+    var gameSpeedMax = 8
+        set(value) {
+            field = value
+            markDirty()
+        }
+
+    /**
+     * The last vanilla profile (ae_prof.sav) imported, with what the engine
+     * doesn't track - ship victories, the stats screen's scores and records
+     * - so exporting gives it back. See VanillaProfileSync.
+     */
+    var vanillaProfile: ByteArray? = null
+        set(value) {
+            field = value
+            markDirty()
+        }
+
+    /** Every finished run, oldest first, for the stats. */
+    val runs = ArrayList<RunRecord>()
+
+    /**
+     * How many of [runs] have already been added to an exported vanilla
+     * profile's stats, so exporting again doesn't count them twice.
+     */
+    var runsExported: Int = 0
+        set(value) {
+            field = value
+            markDirty()
+        }
+
+    fun recordRun(run: RunRecord) {
+        runs += run
+        markDirty()
+    }
+
+    /**
+     * The iOS port's "Touch Command Auto-Pause" option: when off, touch
+     * commands (moving crew, aiming weapons, changing power) no longer
+     * pause the game while they're being given.
+     */
+    var touchAutoPause = true
+        set(value) {
+            if (field == value)
+                return
+            field = value
+            dirty = true
+        }
+
+    /**
      * Set to true if this profile needs saving.
      */
     var dirty = false
@@ -93,7 +164,7 @@ class SaveProfile private constructor() {
 
         // If we've already unlocked the achievement on a harder difficulty,
         // don't overwrite it with the easier unlock.
-        if (current != null && current.difficulty.ordinal <= difficulty.ordinal) {
+        if (current != null && current.difficulty.ordinal >= difficulty.ordinal) {
             return
         }
 
@@ -119,7 +190,7 @@ class SaveProfile private constructor() {
 
         // If we've already unlocked the achievement on a harder difficulty,
         // don't overwrite it with the easier unlock.
-        if (current != null && current.difficulty.ordinal <= difficulty.ordinal) {
+        if (current != null && current.difficulty.ordinal >= difficulty.ordinal) {
             return
         }
 
@@ -195,6 +266,23 @@ class SaveProfile private constructor() {
 
         if (!advancedEdition)
             root.addContent(Element("advancedEditionOff"))
+        if (allShipsUnlocked)
+            root.addContent(Element("allShipsUnlocked"))
+
+        if (gameSpeedButton)
+            root.addContent(Element("gameSpeedButton"))
+        root.addContent(Element("gameSpeedMax").setAttribute("value", gameSpeedMax.toString()))
+        val runsElem = Element("runs").setAttribute("exported", runsExported.toString())
+        for (run in runs)
+            runsElem.addContent(run.toXML())
+        root.addContent(runsElem)
+
+        vanillaProfile?.let {
+            root.addContent(Element("vanillaProfile").setText(java.util.Base64.getEncoder().encodeToString(it)))
+        }
+
+        if (!touchAutoPause)
+            root.addContent(Element("touchAutoPauseOff"))
 
         return doc
     }
@@ -246,6 +334,18 @@ class SaveProfile private constructor() {
 
         firstRunTipShown = root.getChild("firstRunTipShown") != null
         advancedEdition = root.getChild("advancedEditionOff") == null
+        gameSpeedButton = root.getChild("gameSpeedButton") != null
+        root.getChild("gameSpeedMax")?.getAttributeValue("value")?.toIntOrNull()?.let { gameSpeedMax = it }
+        allShipsUnlocked = root.getChild("allShipsUnlocked") != null
+
+        root.getChild("runs")?.let { runsElem ->
+            runs += runsElem.getChildren("run").mapNotNull { RunRecord.fromXML(it) }
+            runsExported = (runsElem.getAttributeValue("exported")?.toIntOrNull() ?: 0).coerceIn(0, runs.size)
+        }
+        root.getChildTextTrim("vanillaProfile")?.let {
+            vanillaProfile = try { java.util.Base64.getDecoder().decode(it) } catch (e: IllegalArgumentException) { null }
+        }
+        touchAutoPause = root.getChild("touchAutoPauseOff") == null
     }
 
     class AchievementUnlockInfo(val difficulty: Difficulty)

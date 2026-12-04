@@ -57,6 +57,53 @@ sealed interface PlatformSpecific {
          * bytes, or null if the user cancelled. May be invoked on any
          * thread. */
         fun importSave(onResult: (ByteArray?) -> Unit)
+
+        /** Like [exportSave] for another file, suggesting [fileName]. */
+        fun exportFile(bytes: ByteArray, fileName: String) = exportSave(bytes)
+    }
+
+    /**
+     * Hooks for installing mods on platforms where the mods directory isn't
+     * user-accessible (Android). Null where the user can put files in the
+     * mods directory themselves.
+     */
+    open val modImport: ModImport? get() = null
+
+    interface ModImport {
+        /** Ask the user to pick a mod file; [onResult] receives its file
+         * name and a temporary copy of it (moved into place by
+         * [xyz.znix.xftl.modding.ModManager.install]), or nulls if the user
+         * cancelled. Mods can be hundreds of MB, so they're never held in
+         * memory. May be invoked on any thread. */
+        fun pickMod(onResult: (String?, java.nio.file.Path?) -> Unit)
+
+        /** Restart the game, so mod changes take effect. */
+        fun restartGame()
+    }
+
+    /**
+     * Looking for a newer release of the app (Android). Null where the app
+     * doesn't update itself, in which case the MODS panel hides the option.
+     */
+    open val updates: Updates? get() = null
+
+    interface Updates {
+        /** Look for an update each time the game starts. */
+        var enabled: Boolean
+
+        /** Look now, and say so if there's nothing newer. */
+        fun checkNow()
+    }
+
+    open val saveSync: SaveSync? get() = null
+
+    interface SaveSync {
+        val enabled: Boolean
+        fun showSettings()
+        fun saved(bytes: ByteArray)
+        fun runEnded()
+        /** Invoked on a frame with the engine and its GL context ready. */
+        fun pump(game: xyz.znix.xftl.game.MainGame)
     }
 
     companion object {
@@ -84,6 +131,14 @@ object AndroidPlatform : PlatformSpecific {
 
     /** Wired up by [com.pocketwormhole.android.MainActivity] at startup. */
     override var saveTransfer: PlatformSpecific.SaveTransfer? = null
+
+    /** Wired up by [com.pocketwormhole.android.MainActivity] at startup. */
+    override var modImport: PlatformSpecific.ModImport? = null
+
+    /** Wired up by [com.pocketwormhole.android.MainActivity] at startup. */
+    override var updates: PlatformSpecific.Updates? = null
+
+    override var saveSync: PlatformSpecific.SaveSync? = null
 
     override val saveGamePath: Path
         get() = baseDir.resolve("ProjectWormhole")

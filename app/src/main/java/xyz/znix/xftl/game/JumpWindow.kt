@@ -18,6 +18,7 @@ import xyz.znix.xftl.ui.Label
 import xyz.znix.xftl.ui.WidgetContainer
 import kotlin.math.atan2
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
@@ -92,6 +93,15 @@ class JumpWindow(val game: InGameState, showSectorMap: () -> Unit, val jump: (Be
     private val nebulaClouds: List<NebulaCloud> by lazy { buildNebulaClouds() }
 
     private fun buildNebulaClouds(): List<NebulaCloud> {
+        // Vanilla's own images where the layout placed them, matched by size
+        if (sector.nebulaImages.isNotEmpty()) {
+            val all = nebulaSmallPuffs + nebulaLargePuffs
+            return sector.nebulaImages.mapNotNull { r ->
+                val image = all.firstOrNull { it.width == r[2] && it.height == r[3] } ?: return@mapNotNull null
+                NebulaCloud(image, r[0].toFloat(), r[1].toFloat())
+            }
+        }
+
         val nebulaBeacons = sector.beacons.filter { it.environmentType.isNebula }
         if (nebulaBeacons.isEmpty())
             return emptyList()
@@ -127,6 +137,7 @@ class JumpWindow(val game: InGameState, showSectorMap: () -> Unit, val jump: (Be
     private val mapBase = Point(0, 0)
 
     private val sector = game.currentBeacon.sector
+    private val lastStandHelpFont = game.getFont("JustinFont10")
 
     private val flashTimerBase = System.nanoTime()
 
@@ -141,6 +152,7 @@ class JumpWindow(val game: InGameState, showSectorMap: () -> Unit, val jump: (Be
     val cancelButton: Button
     val nextSectorButton: Button
     val noFuelButtons: List<Button>
+    val lastStandWaitButtons: List<Button>
 
     val background = game.getImg("img/map/zone_1.png")
 
@@ -182,6 +194,10 @@ class JumpWindow(val game: InGameState, showSectorMap: () -> Unit, val jump: (Be
 
     private val outOfFuel: Boolean get() = game.player.fuelCount == 0
 
+    // In the last stand vanilla always has a WAIT button: the out-of-fuel
+    // one, or with fuel one of its own (GitHub issue #85).
+    private val lastStandWait: Boolean get() = sector.isLastStand && !outOfFuel
+
     init {
         // The buttons are fiddly to set up, as they move depending on
         // the length of the text inside them.
@@ -196,6 +212,8 @@ class JumpWindow(val game: InGameState, showSectorMap: () -> Unit, val jump: (Be
             3, font, 24,
             ::cancelClicked
         )
+        // CANCEL just closes the map: no tap-to-arm confirmation needed.
+        cancelButton.skipTapToArm = true
         buttons += cancelButton
 
         // Next sector button
@@ -218,6 +236,10 @@ class JumpWindow(val game: InGameState, showSectorMap: () -> Unit, val jump: (Be
         // Hacky, the rendering code is also what populates the buttons
         noFuelButtons = ArrayList()
         drawNoFuelUI(noFuelButtons)
+        lastStandWaitButtons = ArrayList()
+        drawLastStandWaitUI(lastStandWaitButtons)
+        if (lastStandWait)
+            buttons += lastStandWaitButtons
         if (outOfFuel)
             buttons += noFuelButtons
 
@@ -338,7 +360,9 @@ class JumpWindow(val game: InGameState, showSectorMap: () -> Unit, val jump: (Be
 
             // Draw the flashing background if this beacon
             // will be overtaken after this jump.
-            val willBeOvertaken = beacon.pos.distToSq(nextFleetPos) < Sector.DANGER_ZONE_RADIUS_SQUARED
+            // In the last stand the fleet marks its targets instead.
+            val willBeOvertaken = if (sector.isLastStand) beacon.isUnderAttack
+            else beacon.pos.distToSq(nextFleetPos) < Sector.DANGER_ZONE_RADIUS_SQUARED
             if (willBeOvertaken && beacon.state != Beacon.State.OVERTAKEN) {
                 val baseTimer = (System.nanoTime() - flashTimerBase) / 1000000000f
                 val flashTimer = (baseTimer + beacon.overtakeFlashAnimationOffset).rem(2)
@@ -451,6 +475,33 @@ class JumpWindow(val game: InGameState, showSectorMap: () -> Unit, val jump: (Be
                 position.x + size.x / 2, position.y + size.y / 2,
                 noFuelImage.width * 3f, noFuelImage.height * 3f
             )
+        }
+    }
+
+    /**
+     * Vanilla's last stand help box (text id pc_boss) left of the beacon map:
+     * the flagship destroys the base after three turns there, how to read its
+     * jump line, and that repair stations repair for free. Vanilla draws it at
+     * 8,235 on the screen, 322px wide, next to its map; it's narrowed to fit
+     * when the map is scaled up for touch and reaches further left.
+     */
+    private fun drawLastStandHelp(g: Graphics) {
+        // This draws in the window's (possibly scaled) coordinates
+        val topLeft = scaleWindowPoint(8, 235)
+        val x = topLeft.x
+        val y = topLeft.y
+        val width = min(322, position.x - GLOW - 8 - x)
+        if (width < 150)
+            return
+
+        // The text's paragraphs are separated by \n (escaped in the XML)
+        val lines = game.translator["pc_boss"].split("\\n", "\n").flatMap {
+            if (it.isBlank()) listOf("") else lastStandHelpFont.wrapString(it, width - 22)
+        }
+        val height = 22 + (lines.size - 1) * 17 + 18
+        game.windowRenderer.render(x, y, width, height)
+        for ((i, line) in lines.withIndex()) {
+            lastStandHelpFont.drawString(x + 11f, y + 24f + i * 17, line, Colour.white)
         }
     }
 
@@ -595,6 +646,9 @@ class JumpWindow(val game: InGameState, showSectorMap: () -> Unit, val jump: (Be
 
         drawBaseCountdown(g)
 
+        if (sector.isLastStand)
+            drawLastStandHelp(g)
+
         // Draw the top-left map label tab
         val tab = game.translator["map_title"]
         val tabWidth = UIUtils.drawTab(font, tab, titleTab, position.x.f - GLOW, position.y.f - GLOW, 20f, 38f)
@@ -670,6 +724,14 @@ class JumpWindow(val game: InGameState, showSectorMap: () -> Unit, val jump: (Be
             drawNoFuelUI(null)
 
             for (button in noFuelButtons) {
+                button.draw(g)
+            }
+        }
+
+        if (lastStandWait) {
+            drawLastStandWaitUI(null)
+
+            for (button in lastStandWaitButtons) {
                 button.draw(g)
             }
         }
@@ -786,6 +848,65 @@ class JumpWindow(val game: InGameState, showSectorMap: () -> Unit, val jump: (Be
                 }
             }
         }
+    }
+
+    /**
+     * The last stand's WAIT button and vanilla's final_sector_wait text ("Wait
+     * in your current location."), in the out-of-fuel panel's frame without
+     * the distress beacon toggle. Like [drawNoFuelUI], this both draws and
+     * creates the button.
+     */
+    private fun drawLastStandWaitUI(buttons: MutableList<Button>?) {
+        val rightX = position.x + size.x
+        val frameY = position.y + size.y - 57
+
+        val labelText = game.translator["final_sector_wait"]
+        val labelAreaWidth = 7 + distressBeaconFont.getWidth(labelText) + 8
+        val labelAreaX = rightX - 12 - labelAreaWidth
+
+        val waitText = game.translator["button_wait"]
+        val waitButtonWidth = font.getWidth(waitText) + 4 * 2
+        val waitButtonX = labelAreaX - 5 - 4 - waitButtonWidth
+
+        val leftX = waitButtonX - 4 - 5
+
+        if (buttons == null) {
+            val imgY = frameY - 10
+            val imgH = waitDistressFrame.height
+            waitDistressFrame.drawSection(leftX - 10, imgY, 22, imgH)
+            waitDistressFrame.drawSection(waitButtonX + 3, imgY, 1, imgH, 22, 0, waitButtonWidth - 6)
+            waitDistressFrame.drawSection(labelAreaX - 12, imgY, 22, imgH, 27)
+            waitDistressFrame.drawSection(labelAreaX + 10, imgY, 1, imgH, 49, 0, rightX - 15 - (labelAreaX + 10))
+            waitDistressFrame.drawSection(rightX - 15, imgY, 15, imgH, 62)
+
+            distressBeaconFont.drawStringCentredVertical(
+                labelAreaX, frameY + 33,
+                labelAreaWidth,
+                18,
+                labelText,
+                Constants.SECTOR_CUTOUT_TEXT
+            )
+        } else {
+            buttons += Buttons.BasicButton(
+                game,
+                ConstPoint(waitButtonX, frameY + 9), ConstPoint(waitButtonWidth, 36),
+                waitText, 4, font, 27
+            ) {
+                waitLastStand()
+            }
+        }
+    }
+
+    /**
+     * Pass a turn at the current beacon in the last stand: no fuel and no
+     * event, but the flagship moves on - and fights us if it comes here.
+     */
+    private fun waitLastStand() {
+        if (game.isJumpAnimationPlaying())
+            return
+
+        jump(game.currentBeacon)
+        game.waitAtCurrentBeacon()
     }
 
     override fun updateUI(x: Int, y: Int) {
