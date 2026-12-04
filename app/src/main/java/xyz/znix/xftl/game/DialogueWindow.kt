@@ -20,6 +20,7 @@ import xyz.znix.xftl.sector.EventText
 import xyz.znix.xftl.sector.IEvent
 import xyz.znix.xftl.sector.IEventText
 import xyz.znix.xftl.sector.TextList
+import xyz.znix.xftl.sector.VanillaEventWalker
 import xyz.znix.xftl.sector.EventSystemUpgrade
 import xyz.znix.xftl.sys.Input
 import xyz.znix.xftl.sys.PlatformSpecific
@@ -134,12 +135,15 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
      */
     constructor(game: InGameState, playerShip: Ship, root: Event, path: List<Int>, textId: String, close: () -> Unit)
             : this(game, playerShip, close) {
-        val (event, choice) = followPath(root, null, path, 0, textId)
+        val rolls = game.currentBeacon.vanillaRolls
+        val (event, choice) = followPath(root, null, path, 0, textId, rolls)
             ?: throw IllegalArgumentException("No window with text '$textId' along $path")
-        // The seed that picks the saved text from its text list.
+        val rolled = rollsAlong(rolls, path)
+        // The seed that picks the saved text from its text list, if vanilla's
+        // own pick doesn't.
         val seedRand = Random(textId.hashCode())
         val evaluated = generateSequence { seedRand.nextInt() }.take(256)
-            .map { EvaluatedEvent(event, game, choice, it) }
+            .map { EvaluatedEvent(event, game, choice, it, rolled.takeIf { r -> pickedText(event, r) == textId }) }
             .first { it.textId == textId }
         beaconEvent = true
         choicePath += path
@@ -156,7 +160,8 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
         // Starting event can be null to get the window open before adding
         // a synthetic event.
         if (startingEvent != null) {
-            loadEvent(EvaluatedEvent(startingEvent, game, null, seed))
+            val rolls = if (beaconEvent) game.currentBeacon.vanillaRolls else null
+            loadEvent(EvaluatedEvent(startingEvent, game, null, seed, rolls))
             if (firstRunTip != null)
                 extraText += "\n\n" + firstRunTip
         } else {
@@ -242,7 +247,7 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
 
         val newOptions = ArrayList<EvaluatedEvent>()
         for ((idx, choice) in event.event.choices.withIndex())
-            newOptions.add(EvaluatedEvent(choice.event.resolve(), game, choice, event.choiceSeeds[idx]))
+            newOptions.add(option(event, idx, choice))
 
         // Walk backwards from the end of the options list, removing
         // anything that's not suitable. Aside from iteration order,
@@ -1124,12 +1129,47 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
         }
     }
 
-    private fun followPath(event: Event, choice: Choice?, path: List<Int>, depth: Int, textId: String): Pair<Event, Choice?>? {
+    /** The [idx]th choice of [event], leading where vanilla's rolls said if there are any. */
+    private fun option(event: EvaluatedEvent, idx: Int, choice: Choice): EvaluatedEvent {
+        val rolled = event.rolled?.choices?.getOrNull(idx)
+        // (rolls that don't fit the event lists are someone else's)
+        val picked = rolled?.let { pick(choice.event, it.listPath) }
+        return EvaluatedEvent(picked ?: choice.event.resolve(), game, choice, event.choiceSeeds[idx],
+            rolled.takeIf { picked != null })
+    }
+
+    /** The event vanilla picked through event lists, or null if [path] doesn't fit. */
+    private fun pick(event: IEvent, path: List<Int>): Event? {
+        var current = event
+        for (index in path) {
+            current = (current as? EventList)?.events?.getOrNull(index) ?: return null
+        }
+        return current as? Event
+    }
+
+    private fun rollsAlong(rolls: VanillaEventWalker.Rolled?, path: List<Int>): VanillaEventWalker.Rolled? =
+        path.fold(rolls) { node, index -> node?.choices?.getOrNull(index) }
+
+    /** The id of the text vanilla picked for [event] with [rolled]. */
+    private fun pickedText(event: Event, rolled: VanillaEventWalker.Rolled?): String? {
+        val text = event.text
+        if (text is TextList && rolled != null && rolled.textIndex in text.items.indices)
+            return text.items[rolled.textIndex].resolveId(Random(0))
+        return (text as? EventText)?.id
+    }
+
+    private fun followPath(
+        event: Event, choice: Choice?, path: List<Int>, depth: Int, textId: String,
+        rolls: VanillaEventWalker.Rolled?
+    ): Pair<Event, Choice?>? {
         if (depth == path.size)
             return if (hasText(event.text, textId)) event to choice else null
         val next = event.choices.getOrNull(path[depth]) ?: return null
-        for (leaf in leaves(next.event))
-            followPath(leaf, next, path, depth + 1, textId)?.let { return it }
+        val rolled = rolls?.choices?.getOrNull(path[depth])
+        // Vanilla's own pick first, then any that has the saved window.
+        val picked = rolled?.let { pick(next.event, it.listPath) }
+        for (leaf in listOfNotNull(picked) + leaves(next.event))
+            followPath(leaf, next, path, depth + 1, textId, rolled)?.let { return it }
         return null
     }
 
@@ -1213,6 +1253,27 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
         }
     }
 
+    /**
+     * After loading PW+'s own save, once the current beacon is known: what
+     * vanilla rolled for these windows, which comes from the beacon.
+     */
+    fun restoreVanillaRolls() {
+        val shown = currentEvent
+        if (beaconEvent && shown != null) {
+            val rolled = rollsAlong(game.currentBeacon.vanillaRolls, choicePath)
+            val restored = shown.withRolls(game, rolled)
+            if (resumedEvent === shown) resumedEvent = restored
+            currentEvent = restored
+            options = options.map { option ->
+                val choice = option.choice ?: return@map option
+                val index = shown.event.choices.indexOf(choice)
+                val node = rolled?.choices?.getOrNull(index)
+                if (node != null && pick(choice.event, node.listPath) === option.event) option.withRolls(game, node)
+                else option
+            }
+        }
+    }
+
     private fun saveEEToXML(event: EvaluatedEvent, elem: Element, refs: ObjectRefs) {
         if (event.isContinue) {
             elem.setAttribute("continue", "true")
@@ -1258,7 +1319,9 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
         private val eventInt: Event?,
         game: InGameState,
         val choice: Choice?,
-        val seed: Int
+        val seed: Int,
+        /** What vanilla rolled for this event when it made the sector, if it did. */
+        val rolled: VanillaEventWalker.Rolled? = null
     ) {
         // The order this is used in must be deterministic, so only
         // the resources can lazy-use this.
@@ -1266,11 +1329,20 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
 
         val isContinue: Boolean = eventInt == null
         val event: Event get() = eventInt ?: throw Exception("Continue does not have an event")
-        val resources by lazy { event.resolveResources(game, rand) }
-        val text: String? = eventInt?.text?.resolve(rand)
+        val resources by lazy { event.resolveResources(game, rand, rolled) }
+
+        fun withRolls(game: InGameState, rolls: VanillaEventWalker.Rolled?) =
+            EvaluatedEvent(eventInt, game, choice, seed, rolls)
+
+        // The text vanilla picked from its list, if it made this event
+        private val shownText: IEventText? = eventInt?.text.let { text ->
+            val index = rolled?.textIndex ?: -1
+            if (text is TextList && index in text.items.indices) text.items[index] else text
+        }
+        val text: String? = shownText?.resolve(rand)
 
         /** The id of [text] in the text files, which vanilla saves. */
-        val textId: String? = eventInt?.text?.resolveId(Random(seed))
+        val textId: String? = shownText?.resolveId(Random(seed))
 
         /**
          * If this event is being displayed as a choice inside another event,

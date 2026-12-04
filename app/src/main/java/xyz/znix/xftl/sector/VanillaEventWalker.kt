@@ -141,7 +141,78 @@ class VanillaEventWalker(df: Datafile, private val ae: Boolean) {
      * The event vanilla made: a named event, or an event written inline in
      * an event list (the list and the index in it).
      */
-    class Made(val name: String?, val list: String?, val index: Int)
+    class Made(val name: String?, val list: String?, val index: Int, val rolled: Rolled? = null)
+
+    /**
+     * What vanilla's draws decided while making an event, which it keeps
+     * for when the event is shown: the text picked from a text list (its
+     * index in the full list), the amounts of fuel, drones, missiles and
+     * scrap ([Resource] order of [ITEMS], 0 for one not given), and for each
+     * of its choices ([choices], null for a choice without an event) the
+     * same for the event it leads to, with the entries picked through event
+     * lists ([listPath]).
+     */
+    class Rolled {
+        var textIndex: Int = -1
+        val items = IntArray(4)
+        val listPath = ArrayList<Int>()
+        val choices = ArrayList<Rolled?>()
+
+        /** A compact form for saves; [parse] reads it back. */
+        fun encode(): String = buildString { write(this) }
+
+        private fun write(out: StringBuilder) {
+            out.append(textIndex).append(':').append(items.joinToString("."))
+            out.append(':').append(listPath.joinToString("."))
+            out.append('(')
+            choices.forEachIndexed { i, c ->
+                if (i > 0) out.append(',')
+                if (c == null) out.append('~') else c.write(out)
+            }
+            out.append(')')
+        }
+
+        companion object {
+            /** Fuel, drones, missiles, scrap: the order vanilla draws them in. */
+            val ITEMS = listOf("fuel", "drones", "missiles", "scrap")
+
+            fun parse(text: String): Rolled? = try {
+                val pos = intArrayOf(0)
+                read(text, pos).also { check(pos[0] == text.length) }
+            } catch (e: RuntimeException) {
+                null
+            }
+
+            private fun read(t: String, pos: IntArray): Rolled {
+                fun until(c: Char): String {
+                    val end = t.indexOf(c, pos[0])
+                    check(end >= 0)
+                    return t.substring(pos[0], end).also { pos[0] = end + 1 }
+                }
+                val r = Rolled()
+                r.textIndex = until(':').toInt()
+                until(':').split('.').forEachIndexed { i, v -> r.items[i] = v.toInt() }
+                until('(').split('.').filter { it.isNotEmpty() }.mapTo(r.listPath) { it.toInt() }
+                if (t[pos[0]] == ')') {
+                    pos[0]++
+                    return r
+                }
+                while (true) {
+                    if (t[pos[0]] == '~') {
+                        pos[0]++
+                        r.choices += null
+                    } else {
+                        r.choices += read(t, pos)
+                    }
+                    when (t[pos[0]++]) {
+                        ',' -> continue
+                        ')' -> return r
+                        else -> error("bad rolls")
+                    }
+                }
+            }
+        }
+    }
 
     /** The XML of an event [get] made, to check what kind of event it is. */
     fun element(made: Made): Element? {
@@ -161,7 +232,9 @@ class VanillaEventWalker(df: Datafile, private val ae: Boolean) {
     }
 
     /** CreateEvent: the event made, or null if it couldn't be. */
-    private fun create(name: String, level: Int, rng: VanillaRng, parentShip: String? = null): Made? {
+    private fun create(
+        name: String, level: Int, rng: VanillaRng, parentShip: String? = null, node: Rolled = Rolled()
+    ): Made? {
         var entry: Any = name
         var listName: String? = null
         var index = 0
@@ -170,6 +243,7 @@ class VanillaEventWalker(df: Datafile, private val ae: Boolean) {
             listName = if (ae && "OVERRIDE_$entry" in lists) "OVERRIDE_$entry" else entry
             val list = lists[listName]!!
             index = Integer.remainderUnsigned(r, list.size)
+            node.listPath += index
             entry = list[index]
         }
         val elem = when (entry) {
@@ -177,16 +251,19 @@ class VanillaEventWalker(df: Datafile, private val ae: Boolean) {
             else -> (if (entry in removed) null else events[entry]) ?: return null
         }
         val label = (entry as? String) ?: elem.getAttributeValue("name") ?: "(inline)"
-        if (!createFrom(elem, level, rng, label, parentShip)) return null
-        return if (entry is String) Made(entry, null, 0) else Made(null, listName, index)
+        if (!createFrom(elem, level, rng, label, parentShip, node)) return null
+        return if (entry is String) Made(entry, null, 0, node) else Made(null, listName, index, node)
     }
 
-    private fun createFrom(elem: Element, level: Int, rng: VanillaRng, label: String, parentShip: String?): Boolean {
+    private fun createFrom(
+        elem: Element, level: Int, rng: VanillaRng, label: String, parentShip: String?, node: Rolled = Rolled()
+    ): Boolean {
         // Text from a text list: picked, then taken out of the list (unless it's the last one)
         elem.getChild("text")?.getAttributeValue("load")?.let { listName ->
             val texts = textLists[listName]
             if (texts != null && texts.isNotEmpty()) {
                 val i = draw(rng, "$label text $listName") % texts.size
+                node.textIndex = textListsFull[listName]!!.indexOf(texts[i])
                 if (texts.size >= 2) texts.removeAt(i)
             }
         }
@@ -209,16 +286,19 @@ class VanillaEventWalker(df: Datafile, private val ae: Boolean) {
         val count = range(mod)
         var n = if (count.first != 0 || count.second != 0) roll(count, "item count") else 100
         if (draw(rng, "$label fuel?") % 4 < n) {
-            if (roll(range(items["fuel"]), "fuel") > 0) n--
+            node.items[0] = roll(range(items["fuel"]), "fuel")
+            if (node.items[0] > 0) n--
         }
         if (draw(rng, "$label drones?") % 3 < n) {
-            if (roll(range(items["drones"]), "drones") > 0) n--
+            node.items[1] = roll(range(items["drones"]), "drones")
+            if (node.items[1] > 0) n--
         }
         if (draw(rng, "$label missiles?") % 2 < n) {
-            if (roll(range(items["missiles"]), "missiles") > 0) n--
+            node.items[2] = roll(range(items["missiles"]), "missiles")
+            if (node.items[2] > 0) n--
         }
         draw(rng, "$label scrap?")
-        if (n > 0) roll(range(items["scrap"]), "scrap")
+        if (n > 0) node.items[3] = roll(range(items["scrap"]), "scrap")
 
         // Crew member
         elem.getChild("crewMember")?.let { c ->
@@ -258,10 +338,16 @@ class VanillaEventWalker(df: Datafile, private val ae: Boolean) {
 
         // Choices: each one's event, then its text if it's from a list
         for (choice in elem.getChildren("choice")) {
-            val ev = choice.getChild("event") ?: continue
+            val ev = choice.getChild("event")
+            if (ev == null) {
+                node.choices += null
+                continue
+            }
+            val child = Rolled()
+            node.choices += child
             val load = ev.getAttributeValue("load")
-            val ok = if (load != null) create(load, level, rng, ship) != null
-            else createFrom(ev, level, rng, "$label>", ship)
+            val ok = if (load != null) create(load, level, rng, ship, child) != null
+            else createFrom(ev, level, rng, "$label>", ship, child)
             if (!ok) return false
             choice.getChild("text")?.getAttributeValue("load")?.let { draw(rng, "$label choice text $it") }
         }

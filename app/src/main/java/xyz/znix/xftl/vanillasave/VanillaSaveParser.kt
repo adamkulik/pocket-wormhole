@@ -68,6 +68,9 @@ class VanillaSaveData {
     var eventText: String = ""
     var eventChoices: List<Int> = emptyList()
     var eventDone: Boolean = false
+
+    /** The seed of the ship the beacon's event made (the encounter's). */
+    var eventShipSeed: Int = 0
     internal var projectiles: List<VanillaProjectiles.Shot> = emptyList()
 
     // The current beacon's hazards
@@ -426,7 +429,7 @@ object VanillaSaveParser {
         // The encounter: the ship event's seed, the surrender, escape,
         // destroyed, dead crew, got away and last event ids, an unknown int,
         // the text, the affected crew seed and the choices made
-        r.int()
+        out.eventShipSeed = r.int()
         repeat(6) { r.string() }
         out.eventDone = r.int() != 0
         out.eventText = r.string()
