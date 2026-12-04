@@ -64,9 +64,24 @@ class Beacon(
             else -> State.VISITED_CLEAR
         }
 
+    /**
+     * True if vanilla's map generator put this beacon inside a nebula. Its
+     * event is then a nebula one, except for beacons that already had an
+     * event (the start and exit), which vanilla turns into nebula beacons.
+     */
+    var inNebula: Boolean = false
+
+    /**
+     * The hazard a vanilla save says this beacon has. A beacon with a ship
+     * saves the ship's event, which doesn't say that it's next to a sun.
+     */
+    var vanillaEnvironment: EnvironmentType? = null
+
     val environmentType: EnvironmentType
         get() {
-            val type = event.environment ?: EnvironmentType.NORMAL
+            var type = vanillaEnvironment ?: event.environment ?: EnvironmentType.NORMAL
+            if (inNebula && type == EnvironmentType.NORMAL)
+                type = EnvironmentType.NEBULA
             return when {
                 !isOvertaken -> type
 
@@ -162,14 +177,41 @@ class Beacon(
      */
     val overtakeFlashAnimationOffset: Float = VisualRandom.nextFloat()
 
+    /**
+     * Vanilla's "seen" flag from an imported vanilla save (the player has
+     * seen what's at this beacon), kept for exporting the run again.
+     */
+    var vanillaSeen: Boolean = false
+
+    /**
+     * What vanilla's random draws decided for this beacon's event when the
+     * sector was made (prices, rewards, texts and event list picks), or null
+     * for an event vanilla didn't make. See [DialogueWindow].
+     */
+    var vanillaRolls: VanillaEventWalker.Rolled? = null
+
+    /**
+     * The event a vanilla save had spawn the ship here, for when the run is
+     * exported again: the beacon's own event's name can't always load it.
+     */
+    var vanillaShipEvent: String? = null
+
     var isOvertaken: Boolean = false
         set(value) {
             field = value
             if (value) {
                 hasStore = false
                 hasQuest = false
+                isUnderAttack = false
             }
         }
+
+    /**
+     * In the last stand, the rebel fleet marks the beacons it will take
+     * on the next turn (vanilla's under_attack). See
+     * [xyz.znix.xftl.game.InGameState.advanceFleet].
+     */
+    var isUnderAttack: Boolean = false
 
     private var actualEnvironment: AbstractEnvironment? = null
 
@@ -244,6 +286,13 @@ class Beacon(
         SaveUtil.addTagBoolIfTrue(elem, "isBase", isBase)
         SaveUtil.addTagBoolIfTrue(elem, "hasStore", hasStore)
         SaveUtil.addTagBoolIfTrue(elem, "hasQuest", hasQuest)
+        SaveUtil.addTagBoolIfTrue(elem, "inNebula", inNebula)
+        SaveUtil.addTagBoolIfTrue(elem, "vanillaSeen", vanillaSeen)
+        vanillaShipEvent?.let { SaveUtil.addTag(elem, "vanillaShipEvent", it) }
+        vanillaRolls?.let { SaveUtil.addTag(elem, "vanillaRolls", it.encode()) }
+        vanillaEnvironment?.let { SaveUtil.addTag(elem, "vanillaEnvironment", it.name) }
+        SaveUtil.addTagBoolIfTrue(elem, "overtaken", isOvertaken)
+        SaveUtil.addTagBoolIfTrue(elem, "underAttack", isUnderAttack)
 
         // Save the event by name - events are immutable and are
         // loaded from the game's XML, so we only need to uniquely
@@ -310,6 +359,13 @@ class Beacon(
             beacon.visited = SaveUtil.getAttrBool(elem, "visited")
             beacon.hasStore = SaveUtil.getOptionalTagBool(elem, "hasStore") ?: false
             beacon.hasQuest = SaveUtil.getOptionalTagBool(elem, "hasQuest") ?: false
+            beacon.inNebula = SaveUtil.getOptionalTagBool(elem, "inNebula") ?: false
+            beacon.vanillaSeen = SaveUtil.getOptionalTagBool(elem, "vanillaSeen") ?: false
+            beacon.vanillaShipEvent = SaveUtil.getOptionalTag(elem, "vanillaShipEvent")
+            beacon.vanillaRolls = SaveUtil.getOptionalTag(elem, "vanillaRolls")?.let { VanillaEventWalker.Rolled.parse(it) }
+            beacon.vanillaEnvironment = SaveUtil.getOptionalTag(elem, "vanillaEnvironment")?.let(EnvironmentType::valueOf)
+            beacon.isOvertaken = SaveUtil.getOptionalTagBool(elem, "overtaken") ?: false
+            beacon.isUnderAttack = SaveUtil.getOptionalTagBool(elem, "underAttack") ?: false
 
             // Load environment-specific data, if we've visited this beacon.
             val envName = elem.getAttributeValue("env")

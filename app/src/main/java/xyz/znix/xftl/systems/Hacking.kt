@@ -3,10 +3,13 @@ package xyz.znix.xftl.systems
 import org.jdom2.Element
 import xyz.znix.xftl.*
 import xyz.znix.xftl.Constants.ROOM_SIZE
+import xyz.znix.xftl.augments.AugmentBlueprint
 import xyz.znix.xftl.game.*
 import xyz.znix.xftl.layout.Room
+import xyz.znix.xftl.math.ConstFPoint
 import xyz.znix.xftl.math.ConstPoint
 import xyz.znix.xftl.math.Direction
+import xyz.znix.xftl.math.FPoint
 import xyz.znix.xftl.math.IPoint
 import xyz.znix.xftl.math.Point
 import xyz.znix.xftl.rendering.Colour
@@ -20,6 +23,7 @@ import xyz.znix.xftl.weapons.AbstractProjectile
 import xyz.znix.xftl.weapons.AbstractWeaponBlueprint
 import xyz.znix.xftl.weapons.DroneBlueprint
 import xyz.znix.xftl.weapons.IProjectile
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.random.Random
@@ -58,6 +62,9 @@ class Hacking(blueprint: SystemBlueprint) : MainSystem(blueprint) {
      */
     val isPoweredUp: Boolean get() = powerSupplied != 0 && isShipInFight
 
+    /** Whether this ship's hacking drone is stuck to its target, in the fight. */
+    val isDroneAttached: Boolean get() = droneLanded && isShipInFight
+
     /**
      * If true, the main hacking pulse is currently active.
      */
@@ -66,6 +73,15 @@ class Hacking(blueprint: SystemBlueprint) : MainSystem(blueprint) {
     val droneLaunched: Boolean get() = projectile != null
     val droneLanded: Boolean get() = projectile?.hasLanded == true
     val droneInFlight: Boolean get() = projectile?.hasLanded == false
+
+    /** The room the landed probe is on, for vanilla-format saves. */
+    val landedTarget: Room? get() = projectile?.takeIf { it.hasLanded }?.target
+
+    /** How long the running pulse has left, for vanilla-format saves. */
+    val pulseRemaining: Float? get() = timeRemaining
+
+    /** How long a pulse lasts now, for vanilla-format saves. */
+    val pulseDuration: Float get() = duration
 
     private var buttonHeight: Int = 1
 
@@ -137,6 +153,15 @@ class Hacking(blueprint: SystemBlueprint) : MainSystem(blueprint) {
             // If the system is damaged, that caps the amount hacking time.
             // TODO this was copied from cloaking, check if it's the same here
             timeRemaining = min(timeRemaining!!, duration)
+
+            // Hacking Stun: everyone in the hacked room during the pulse is
+            // stunned for the rest of it - both ships' crew and drones, and
+            // anyone who walks in meanwhile (wiki, Augmentations).
+            val room = projectile?.target
+            if (room != null && timeRemaining!! > 0 && ship.hasAugment(AugmentBlueprint.HACKING_STUN)) {
+                for (crew in room.crew)
+                    crew.stun(timeRemaining!!)
+            }
 
             // We have to check for powerSelected here, since the above
             // won't work if the system is fully broken since duration is
@@ -274,15 +299,61 @@ class Hacking(blueprint: SystemBlueprint) : MainSystem(blueprint) {
         if (!projectile.hasLanded)
             return
 
-        // The exact vanilla chances are unpinned - the wiki only says higher
-        // level hacking has a higher chance. Scale 25/50/75% by level for
-        // now, and tune if the user's vanilla experience disagrees.
-        if (Random.nextFloat() >= disruptLevel * 0.25f)
+        // Wiki, Hacking: "The chance to destroy a drone is 39%, 62%, 77%
+        // with level 1, 2, 3 hacking (after a one-second delay, there's a
+        // 15% chance to destroy the drone every second)" - the same as
+        // drones stunned by a Drone Control disruption, over the 4/7/10 s
+        // pulse.
+        val chance = DISRUPT_DESTROY_CHANCE[(disruptLevel - 1).coerceIn(DISRUPT_DESTROY_CHANCE.indices)]
+        if (Random.nextFloat() >= chance)
             return
 
         projectile.destroyByDisrupt()
         this.projectile = null
         ionTimer += Cloaking.COOLDOWN
+    }
+
+    /**
+     * Put back a probe that was on [target] when a run was saved in vanilla's
+     * format, with the pulse that was running if there was one.
+     */
+    fun restoreLandedProbe(target: Room, pulse: Float?) {
+        val probe = HackingDroneProjectile(target)
+        probe.hacking = this
+        probe.placeLanded()
+        target.ship.projectiles += probe
+        projectile = probe
+        timeRemaining = pulse
+    }
+
+    fun restoreFlyingProbe(target: Room, incoming: Boolean, position: FPoint, attach: FPoint) {
+        val probe = HackingDroneProjectile(target)
+        probe.hacking = this
+        val space = if (incoming) target.ship else ship
+        if (incoming) {
+            val dx = position.xf - attach.xf
+            val dy = position.yf - attach.yf
+            probe.fromDirection = if (abs(dx) > abs(dy)) {
+                if (dx > 0) Direction.RIGHT else Direction.LEFT
+            } else {
+                if (dy > 0) Direction.DOWN else Direction.UP
+            }
+        }
+        val start = ConstFPoint(position.xf.coerceIn(-799f, 799f), position.yf.coerceIn(-799f, 799f))
+        val goal = if (incoming) probe.calculateTargetPosition() else ConstPoint(start.x, -5000)
+        probe.drawUnderShip = !incoming
+        probe.restoreInFlightPath(start, goal, space)
+        space.projectiles += probe
+        projectile = probe
+    }
+
+    internal data class FlyingProbe(val target: Room, val position: FPoint, val approach: Direction, val attach: IPoint,
+                                    val incoming: Boolean)
+
+    internal fun flyingProbe(): FlyingProbe? {
+        val probe = projectile?.takeIf { it.isInFlight && !it.hasLanded } ?: return null
+        val incoming = probe in probe.target.ship.projectiles
+        return FlyingProbe(probe.target, probe.position, probe.fromDirection, probe.calculateTargetPosition(), incoming)
     }
 
     fun startHackingPulse() {
@@ -532,6 +603,18 @@ class Hacking(blueprint: SystemBlueprint) : MainSystem(blueprint) {
             hacking.landSound.play()
         }
 
+        /** On the target already, past its landing animations. */
+        fun placeLanded() {
+            targetPos = calculateTargetPosition()
+            setInitialPath(targetPos + ConstPoint(fromDirection.x, fromDirection.y), targetPos)
+            placeAtTarget()
+            hasLanded = true
+            drawUnderShip = false
+            landAnimation.timer = landAnimation.duration
+            extendAnimation.timer = extendAnimation.duration
+            target.system?.hackedBy = hacking
+        }
+
         /**
          * The drone was destroyed by an enemy hacking disruption pulse
          * (GitHub issue #83) - remove it from play.
@@ -742,6 +825,9 @@ class Hacking(blueprint: SystemBlueprint) : MainSystem(blueprint) {
         val INFO: SystemInfo = HackingInfo
 
         const val PROBE_SERIALISATION_TYPE = "hackingProbe"
+
+        // By the disrupting hacking system's level, 1-3.
+        private val DISRUPT_DESTROY_CHANCE = listOf(0.39f, 0.62f, 0.77f)
 
         fun loadProjectileFromXML(game: InGameState, elem: Element, refs: RefLoader, callback: (IProjectile) -> Unit) {
             SaveUtil.getRoomRef(elem, "target", refs) { target ->

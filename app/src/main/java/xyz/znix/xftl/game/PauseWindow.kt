@@ -14,7 +14,11 @@ import xyz.znix.xftl.ui.Widget
 import xyz.znix.xftl.ui.WidgetContainer
 
 class PauseWindow(val game: InGameState, val close: () -> Unit) : Window() {
-    private val widgetTree: WidgetContainer = game.uiLoader.load("escape_menu").mainWidget
+    // With the Android save EXPORT/IMPORT buttons, the button column's
+    // frame needs two more slots to hold them.
+    private val widgetTree: WidgetContainer = game.uiLoader.load(
+        if (xyz.znix.xftl.sys.PlatformSpecific.INSTANCE.saveTransfer != null) "escape_menu_transfer" else "escape_menu"
+    ).mainWidget
     private val lockIcon: Image = game.getImg("img/customizeUI/box_lock_on.png")
     private val mousePos = Point(0, 0)
     private val shipFamily: ShipFamily? = game.content.shipFamilies.byShipId[game.player.type.name]
@@ -22,6 +26,13 @@ class PauseWindow(val game: InGameState, val close: () -> Unit) : Window() {
         shipFamily?.achievements?.map { game.content.achievements[it] } ?: emptyList()
 
     override val size: IPoint = widgetTree.root.size
+
+    private var dialog: WidgetContainer? = null
+    private val dialogPos = Point(0, 0)
+    private var menuButtons: List<Button> = emptyList()
+
+    /** A file chosen in the picker, waiting for the next frame. */
+    private var pickedSave: ByteArray? = null
 
     init {
         buttons += widgetTree.buildButtons(game, this, ConstPoint.ZERO)
@@ -40,11 +51,9 @@ class PauseWindow(val game: InGameState, val close: () -> Unit) : Window() {
         // expose the save directory directly (Android's SAF); on desktop the
         // continue.sav sits next to the other saves anyway.
         val transfer = xyz.znix.xftl.sys.PlatformSpecific.INSTANCE.saveTransfer
-        // Vanilla-format exports are only meaningful at a sector boundary:
-        // the importing engine regenerates the beacon layout, so only the
-        // sector's entry beacon is a stable landing point. Hide the button
-        // everywhere else (the long explanation label did not fit).
-        val exportVisible = transfer != null && atSectorStart()
+        // Exports work anywhere: importing one, here or in FTL itself, rebuilds
+        // the same sector from its layout seed (see GameMap.generateSector).
+        val exportVisible = transfer != null
         widgetTree.byId["export_save"]?.isVisible = exportVisible
         widgetTree.byId["export_label"]?.isVisible = exportVisible
         widgetTree.byId["import_save"]?.isVisible = transfer != null
@@ -115,6 +124,15 @@ class PauseWindow(val game: InGameState, val close: () -> Unit) : Window() {
         // TODO show the dots that indicate the player has won with a given layout
 
         g.popTransform()
+
+        dialog?.let {
+            g.colour = DIALOG_DIM
+            g.fillRect(0f, 0f, 1280f, 720f)
+            g.pushTransform()
+            g.translate(position.x + dialogPos.x.f, position.y + dialogPos.y.f)
+            it.draw(g)
+            g.popTransform()
+        }
     }
 
     private fun decorateAchievement(g: Graphics, img: ImageView, index: Int) {
@@ -157,44 +175,94 @@ class PauseWindow(val game: InGameState, val close: () -> Unit) : Window() {
         super.updateUI(x, y)
 
         mousePos.set(x - position.x, y - position.y)
+
+        pickedSave?.let {
+            pickedSave = null
+            importSave(it)
+        }
     }
 
     override fun escapePressed() {
+        if (dialog != null) {
+            closeDialog()
+            return
+        }
         close()
     }
 
-    // Vanilla-format exports are only meaningful at a sector boundary: the
-    // importing engine regenerates the beacon layout, so only the sector's
-    // entry beacon is a stable landing point (the loader snaps to the same
-    // beacon on import, and the writer pins its export order around it).
-    private fun atSectorStart() =
-        game.currentBeacon === game.currentBeacon.sector.startBeacon
+    /**
+     * A box over the menu, which takes the clicks while it's open: yes/no
+     * with [onConfirm], or just a message to dismiss without.
+     */
+    private fun showDialog(message: String, onConfirm: (() -> Unit)?) {
+        val widget = game.uiLoader.load("confirm").mainWidget
+
+        // Labels don't wrap by themselves
+        val label = widget.byId["message"] as Label
+        label.text = label.font.wrapString(message, DIALOG_TEXT_WIDTH).joinToString("\n")
+        if (onConfirm == null) {
+            widget.byId["yes"]?.isVisible = false
+            (widget.byId["no_label"] as Label).text = "OK"
+        }
+        widget.root.updateSizes()
+        widget.root.expandToParent(ConstPoint.ZERO)
+        widget.root.updateLayout()
+        dialogPos.x = (size.x - widget.root.size.x) / 2
+        dialogPos.y = (size.y - widget.root.size.y) / 2
+
+        widget.addButtonListener("yes") {
+            closeDialog()
+            onConfirm?.invoke()
+        }
+        widget.addButtonListener("no") { closeDialog() }
+
+        dialog = widget
+        menuButtons = ArrayList(buttons)
+        buttons.clear()
+        buttons += widget.buildButtons(game, this, dialogPos)
+        positionUpdated() // the new buttons need the window's position
+    }
+
+    private fun closeDialog() {
+        dialog = null
+        buttons.clear()
+        buttons += menuButtons
+    }
 
     // Button handlers
     private fun exportSaveClicked() {
         val transfer = xyz.znix.xftl.sys.PlatformSpecific.INSTANCE.saveTransfer ?: return
-        if (!atSectorStart()) return
+        // Save now, so the export is the game as it is - not the last
+        // autosave, from before e.g. shopping at this beacon.
+        game.mainGame.writeRunSave()
         val path = game.mainGame.getVanillaSavePath()
-        val bytes = if (java.nio.file.Files.exists(path)) {
-            java.nio.file.Files.readAllBytes(path)
-        } else {
-            // No vanilla save yet - write one from the current state.
-            game.mainGame.writeRunSave()
-            java.nio.file.Files.readAllBytes(path)
-        }
-        transfer.exportSave(bytes)
+        if (!java.nio.file.Files.exists(path)) return
+        transfer.exportSave(java.nio.file.Files.readAllBytes(path))
     }
 
     private fun importSaveClicked() {
+        showDialog("Import a save? It replaces the run you're playing now.", this::pickSaveToImport)
+    }
+
+    private fun pickSaveToImport() {
         val transfer = xyz.znix.xftl.sys.PlatformSpecific.INSTANCE.saveTransfer ?: return
-        transfer.importSave { bytes ->
-            if (bytes != null) {
-                val path = game.mainGame.getVanillaSavePath()
-                java.nio.file.Files.createDirectories(path.parent)
-                java.nio.file.Files.write(path, bytes)
-                // Switch to the imported run (also handles parse errors).
-                game.mainGame.continueVanillaSave()
-            }
+        // Loaded on the next frame (see updateUI): coming back from the file
+        // picker, this can run before the app has its GL context again, and
+        // loading a run needs it for the ship's images.
+        transfer.importSave { bytes -> pickedSave = bytes }
+    }
+
+    private fun importSave(bytes: ByteArray) {
+        val path = game.mainGame.getVanillaSavePath()
+        java.nio.file.Files.createDirectories(path.parent)
+        // Keep the current run's save if this one turns out not to load
+        val previous = if (java.nio.file.Files.exists(path)) java.nio.file.Files.readAllBytes(path) else null
+        java.nio.file.Files.write(path, bytes)
+        // Switch to the imported run
+        if (!game.mainGame.continueVanillaSave()) {
+            if (previous != null) java.nio.file.Files.write(path, previous)
+            else java.nio.file.Files.delete(path)
+            showDialog("Couldn't load that save. It may be damaged, or made with different mods.", null)
         }
     }
 
@@ -228,5 +296,11 @@ class PauseWindow(val game: InGameState, val close: () -> Unit) : Window() {
 
     private fun quitClicked() {
         game.mainGame.quitGame()
+    }
+
+    companion object {
+        /** The width of confirm.xml's box, less its margins. */
+        private const val DIALOG_TEXT_WIDTH = 266
+        private val DIALOG_DIM = Colour(0, 0, 0, 200)
     }
 }

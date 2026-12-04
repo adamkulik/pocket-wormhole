@@ -3,12 +3,18 @@ package xyz.znix.xftl.vanillasave
 import xyz.znix.xftl.Ship
 import xyz.znix.xftl.crew.LivingCrew
 import xyz.znix.xftl.crew.Skill
+import xyz.znix.xftl.drones.CombatDrone
 import xyz.znix.xftl.AbstractSystem
 import xyz.znix.xftl.game.Difficulty
+import xyz.znix.xftl.game.FlagshipBoss
 import xyz.znix.xftl.game.InGameState
 import xyz.znix.xftl.game.StoreData
+import xyz.znix.xftl.layout.Room
 import xyz.znix.xftl.sector.Beacon
+import xyz.znix.xftl.sector.Event
 import xyz.znix.xftl.layout.Door
+import xyz.znix.xftl.math.Direction
+import xyz.znix.xftl.math.ConstPoint
 import xyz.znix.xftl.systems.Artillery
 import xyz.znix.xftl.systems.BackupBattery
 import xyz.znix.xftl.systems.Cloaking
@@ -30,13 +36,19 @@ import kotlin.math.roundToInt
  *
  * The generated file can be dropped into a vanilla install (or another device
  * running Pocket Wormhole) and continued there. Vanilla's per-beacon state is
- * fully written; the map layout itself cannot be carried across, since both
- * engines regenerate it from the stored seeds using their own algorithms.
+ * fully written; the map layout isn't stored, as both engines build the same
+ * map from the save's seeds.
  *
  * Field order and encodings follow saveformat-ref/model11.py, which is
  * validated against real vanilla saves.
  */
 object VanillaSaveWriter {
+    // A vanilla breach's health when untouched (xftl's is 0-1).
+    private const val BREACH_HEALTH_SCALE = 100f
+
+    /** A room with no crew station. */
+    private const val STATION_NONE = 4
+
     fun write(game: InGameState, out: OutputStream) {
         out.use { it.write(writeToByteArray(game)) }
     }
@@ -54,21 +66,25 @@ object VanillaSaveWriter {
         w.bool(game.isAdvancedEdition)
         w.int(game.difficulty.saveFormatValue)
         // The session score counters, in vanilla's order: ships defeated,
-        // beacons visited, scrap collected, then an unscored statistic we
-        // don't model (FTLGame.exe FUN_00442460 writes these here).
+        // beacons visited, scrap collected, crew hired (starting crew
+        // included; FTLGame.exe FUN_00442460 writes these here).
         w.int(game.scoreShipsDefeated)
         w.int(game.scoreBeaconsVisited)
         w.int(game.scoreScrapCollected)
-        w.int(0)
+        w.int(game.scoreCrewHired)
         val displayText = shipDisplayText(player)
         w.string(if (displayText != null) game.translator[displayText] else player.name)
         w.string(player.name)
         w.int(sector.sectorNumber + 1)
         w.int(0) // unknown_beta
 
-        // state_vars: vanilla stores achievement counters here; xftl doesn't
-        // track them. Written empty, which is a valid state.
-        w.int(0)
+        // state_vars: vanilla's achievement counters and such; we only keep
+        // the ones an imported vanilla save brought along.
+        w.int(game.vanillaStateVars.size)
+        for ((name, value) in game.vanillaStateVars) {
+            w.string(name)
+            w.int(value)
+        }
 
         // 2. Player ship
         writeShip(w, game, player)
@@ -89,23 +105,11 @@ object VanillaSaveWriter {
         w.int(sector.dangerZoneCentre.y)
         w.int(sector.fleetAdvanceModifier)
 
-        // 5. Beacon map state. Our beacon indices carry no positional
-        // meaning (our generator picks grid cells at random), while
-        // vanilla's correlate with progression - its own fresh-arrival
-        // saves sit at index 1-2. Exports are therefore written through an
-        // export order: when the player stands at the sector's entry
-        // beacon (the supported transfer-at-boundary workflow), that
-        // beacon is placed in slot 1, so vanilla lands the run next to its
-        // own map entrance. All per-beacon state and quest indices below
-        // go through the same order so they stay coherent. Exact position
-        // pinning would require pinning vanilla's generator.
+        // 5. Beacon map state. Sectors are laid out like vanilla from the
+        // layout seed written above, so vanilla rebuilds the same map and the
+        // beacons go in their own (vanilla's) order.
         val beacons = sector.beacons
-        val exportOrder: List<Beacon> = if (game.currentBeacon === sector.startBeacon && beacons.size >= 2) {
-            val others = beacons.filter { it !== sector.startBeacon }
-            listOf(others[0], sector.startBeacon) + others.drop(1)
-        } else {
-            beacons
-        }
+        val exportOrder: List<Beacon> = beacons
         val currentId = exportOrder.indexOf(game.currentBeacon)
         w.int(currentId)
         // Per the exe: a "fleet warning text present" flag, the fleet's
@@ -124,11 +128,14 @@ object VanillaSaveWriter {
         // retreating flag, base-turn counter. xftl's bosses only exist in
         // the Last Stand sector, which maps 1:1 onto vanilla's flagship
         // pursuit being active there.
+        // The hop is how far along its path to the base the flagship is
+        // (the sector is laid out like vanilla, so the path is vanilla's).
         val boss = sector.bosses.firstOrNull()
+        val flagship = boss as? FlagshipBoss
         w.bool(boss?.beacon != null)
-        w.int(boss?.nextBeacon?.let { beacons.indexOf(it) } ?: 0)
+        w.int(flagship?.vanillaHop ?: 0)
         w.bool(boss?.jumping ?: false)
-        w.bool(false) // retreating
+        w.bool(flagship?.runningAway ?: false) // retreating
         w.int(boss?.baseTurns ?: 0) // base_turns
 
         // Visited-sector route: one bool per SectorInfo entry across the
@@ -161,14 +168,14 @@ object VanillaSaveWriter {
         val questBeacons = beacons.withIndex().filter { it.value.hasQuest && !it.value.visited }
         w.int(questBeacons.size)
         for ((_, beacon) in questBeacons) {
-            w.string(beacon.event.deserialisationId)
+            w.string(vanillaEventName(beacon.event))
             w.int(exportOrder.indexOf(beacon))
         }
 
         val delayed = game.delayedQuests
         w.int(delayed.size)
         for (quest in delayed) {
-            w.string(quest.deserialisationId)
+            w.string(vanillaEventName(quest))
         }
 
         // 8. Encounter tail: the template's bytes are real vanilla output
@@ -181,19 +188,143 @@ object VanillaSaveWriter {
         // freeze. Splice: proven prefix (mu, encounter, environment,
         // projectiles) + OUR ship's extended info + proven suffix (nu,
         // autofire, flagship, occupancy).
-        w.raw(VanillaSaveFormat.TAIL_PREFIX)
+        //
+        // A ship at the beacon (being fought or talked to) goes in after the
+        // encounter, like the player's, with its AI state; then its own
+        // extended info after the player's, and an extra int after nu.
+        val nearby = game.enemy?.takeIf { it.health > 0 }
+        val tail = VanillaSaveFormat.TAIL_PREFIX
+        writeEncounter(w, game, nearby)
+        w.bool(nearby != null)
+        if (nearby != null) {
+            w.bool(nearby.boss != null) // the rebel flagship
+            writeShip(w, game, nearby)
+            writeNearbyShipAI(w, nearby)
+        }
+        // The environment: red giant, pulsar, PDS, vulnerable ships, asteroid
+        // field (with 5 ints of its own). The rest is proven template.
+        val hazard = game.currentBeacon.environmentType
+        val afterFlag = VanillaSaveFormat.TAIL_NEARBY_FLAG + 4
+        w.bool(hazard == Beacon.EnvironmentType.SUN)
+        w.bool(hazard == Beacon.EnvironmentType.PULSAR)
+        w.raw(tail.copyOfRange(afterFlag + 8, afterFlag + 16))
+        w.bool(hazard == Beacon.EnvironmentType.ASTEROID)
+        if (hazard == Beacon.EnvironmentType.ASTEROID) repeat(5) { w.int(0) }
+        w.raw(tail.copyOfRange(afterFlag + 20, tail.size - 4)) // Hazard timers.
+        VanillaProjectiles.write(w, player, nearby)
         writeExtendedShipInfo(w, game, player)
-        w.raw(VanillaSaveFormat.TAIL_SUFFIX)
+        if (nearby != null) writeExtendedShipInfo(w, game, nearby)
+        val suffix = VanillaSaveFormat.TAIL_SUFFIX
+        w.raw(suffix.copyOfRange(0, 4)) // nu
+        if (nearby != null) w.int(0) // xi
+        if (nearby?.boss != null) {
+            // The block that ends the file: the flagship has its rooms'
+            // previous occupancy there, a count and an int per room
+            w.raw(suffix.copyOfRange(4, suffix.size - 4))
+            w.int(nearby.rooms.size)
+            nearby.rooms.forEach { w.int(if (it.crew.isEmpty()) 0 else 1) }
+        } else {
+            w.raw(suffix.copyOfRange(4, suffix.size))
+        }
 
-        return w.toByteArray()
+        // The flagship's stage is in the block that ends the file
+        val bytes = w.toByteArray()
+        flagship?.let { setFlagshipStage(bytes, it.stage) }
+        return bytes
     }
 
     private fun shipDisplayText(player: Ship) = player.type.shipTitle
 
+    /**
+     * Whether there is an event ship (mu) and the encounter: the ship event's seed, the surrender,
+     * escape, destroyed, dead crew, got away and last event ids, whether
+     * the event is done with (unknown_alpha), the open window's text and the
+     * affected crew seed, and the choices taken in the beacon's event.
+     *
+     * Vanilla reopens the window with that text, reached through those
+     * choices without doing them again, and none with an empty text. So the
+     * text is the open window's, and empty once the event is over: writing
+     * the event's first text made vanilla ask again after a fight began.
+     */
+    private fun writeEncounter(w: VanillaSaveByteWriter, game: InGameState, nearby: Ship?) {
+        val window = game.shipUI?.vanillaEventWindow
+        // Whether the beacon has an event ship (vanilla writes 1 for a ship
+        // at the beacon, hostile or not)
+        w.int(if (nearby != null) 1 else 0)
+        w.int(nearby?.generationSeed ?: 0)
+        // The ship's outcome events: the named ones its blueprint loads. An
+        // inline one has a name vanilla makes up from a load-order counter
+        // ("PIRATE_SLAVER surrender  1219"), so it keeps the default.
+        val loads = nearby?.spec?.eventLoads ?: emptyMap()
+        w.string(loads["surrender"] ?: VanillaSaveFormat.DEFAULT_SURRENDER_EVENT)
+        w.string(loads["escape"] ?: VanillaSaveFormat.DEFAULT_ESCAPE_EVENT)
+        w.string(loads["destroyed"] ?: VanillaSaveFormat.DEFAULT_DESTROYED_EVENT)
+        w.string(loads["deadCrew"] ?: VanillaSaveFormat.DEFAULT_DEAD_CREW_EVENT)
+        w.string(loads["gotaway"] ?: "") // got away
+        w.string("") // last event
+        w.bool(window == null)
+        w.string(window?.first ?: "")
+        w.int(-1) // affected crew seed
+        val choices = window?.second ?: game.eventChoices
+        w.int(choices.size)
+        choices.forEach { w.int(it) }
+    }
+
+    /**
+     * The nearby ship's AI: surrendered, escaping, destroyed, the surrender
+     * and escape hull thresholds, the ticks until it escapes, the stalemate
+     * flag and ticks, boarding attempts and boarders needed.
+     */
+    private fun writeNearbyShipAI(w: VanillaSaveByteWriter, ship: Ship) {
+        val escapeTimer = ship.escapeTimer
+        w.bool(false)
+        w.bool(escapeTimer != null)
+        w.bool(false)
+        w.int(ship.surrenderHealth)
+        w.int(if (ship.escapeHealth > 0 || escapeTimer != null) ship.escapeHealth else -1)
+        w.int(((escapeTimer ?: 15f) * VanillaSaveFormat.TICKS_PER_SECOND).toInt())
+        w.bool(false)
+        w.int(0)
+        w.int(0)
+        w.int(0)
+    }
+
+    /**
+     * The name vanilla knows an event by: a named event's own name, or the
+     * event list an entry of it came from (vanilla saves name the list and
+     * pick from it again). Our IDs are rootEvent::NAME and LIST::eventListN.
+     */
+    private fun vanillaEventName(event: Event): String {
+        val id = event.deserialisationId
+        return when {
+            id.startsWith("rootEvent::") -> id.removePrefix("rootEvent::")
+            "::eventList" in id -> id.substringBefore("::eventList")
+            else -> id
+        }
+    }
+
+    /**
+     * Set the flagship's stage in the block that ends the file: the stage,
+     * three ints, then a count and that many ints of room occupancy.
+     */
+    private fun setFlagshipStage(bytes: ByteArray, stage: Int) {
+        fun intAt(pos: Int) = (bytes[pos].toInt() and 0xFF) or ((bytes[pos + 1].toInt() and 0xFF) shl 8) or
+                ((bytes[pos + 2].toInt() and 0xFF) shl 16) or ((bytes[pos + 3].toInt() and 0xFF) shl 24)
+        for (count in 0..60) {
+            val countPos = bytes.size - 4 * (count + 1)
+            val stagePos = countPos - 4 * 3
+            if (stagePos < 0) return
+            if (intAt(countPos) != count || intAt(stagePos) !in 1..3) continue
+            for (i in 0 until 4) bytes[stagePos + i] = (stage shr (8 * i)).toByte()
+            return
+        }
+    }
+
     private fun writeShip(w: VanillaSaveByteWriter, game: InGameState, ship: Ship) {
         w.string(ship.name)
         val title = ship.type.shipTitle
-        w.string(if (title != null) game.translator[title] else ship.name)
+        // Vanilla's other ships all have this name
+        w.string(if (ship !== game.player) "should not be seen" else if (title != null) game.translator[title] else ship.name)
         w.string(ship.type.img)
 
         // Vanilla writes ONE (race, name) pair PER CREW MEMBER (with the
@@ -213,7 +344,7 @@ object VanillaSaveWriter {
 
         // Vanilla writes hostile=true for the player ship (verified in real
         // saves), then the jump state.
-        w.bool(true)
+        w.bool(ship === game.player || game.isEnemyHostile)
         w.int((ship.ftlChargeProgress * 85000f).roundToInt())
         w.bool(false)
         w.int(0)
@@ -226,10 +357,17 @@ object VanillaSaveWriter {
 
         // Crew. Boarding-drone pawns are AbstractCrew but not LivingCrew;
         // vanilla stores them via the drones section, which we cover below.
+        // Crew waiting in the clonebay are in vanilla's list too, dead, in the
+        // order they'll be cloned.
         val crew = ship.crew.filterIsInstance<LivingCrew>()
-        w.int(crew.size)
+        val cloneSystem = ship.clonebay
+        val cloning = cloneSystem?.queue ?: emptyList()
+        w.int(crew.size + cloning.size)
         for (member in crew) {
             writeCrew(w, game, member)
+        }
+        cloning.forEachIndexed { order, member ->
+            writeCrew(w, game, member, cloneSystem?.room, order)
         }
 
         // Reactor
@@ -237,8 +375,11 @@ object VanillaSaveWriter {
 
         // The 16 fixed system slots
         for ((_, xftlName) in VanillaSaveFormat.SYSTEM_SLOTS) {
-            val system = ship.systems.firstOrNull { it.blueprint.name == xftlName }
-            writeSystem(w, system)
+            // Each artillery gun (the flagship's) has a slot of its own
+            val systems = ship.systems.filter { it.blueprint.name == xftlName }
+            if (systems.isEmpty()) writeSystem(w, null)
+            else if (xftlName == "artillery") systems.forEach { writeSystem(w, it) }
+            else writeSystem(w, systems.first())
         }
 
         // Conditional post-system blocks, in vanilla's order: clonebay,
@@ -277,34 +418,46 @@ object VanillaSaveWriter {
             w.int(((cloaking.timeRemaining ?: 0f) * VanillaSaveFormat.TICKS_PER_SECOND).toInt())
         }
 
-        // Rooms: (o2, a, b) per room + 3 ints per tile. The a/b/tile values
-        // are transient state we don't model - zeros match pristine saves.
+        // Rooms: o2, then per tile (fire health, ignition progress,
+        // extinguish progress), then the station's square and direction
+        // (FTL Profile Editor's SavedGameParser.readRoom). No fire: (0, 0, -1).
         val layoutRooms = ship.type.rooms
         for ((index, layoutRoom) in layoutRooms.withIndex()) {
             val room = ship.rooms.getOrNull(index)
             w.int(((room?.oxygen ?: 1f) * 100f).roundToInt())
-            w.int(0)
-            w.int(0)
-            val tiles = layoutRoom.size.x * layoutRoom.size.y
-            repeat(tiles) {
-                w.int(-1); w.int(0); w.int(0)
+            // (columns first, unlike the room's slots)
+            for (x in 0 until layoutRoom.size.x) for (y in 0 until layoutRoom.size.y) {
+                val fire = room?.fires?.getOrNull(x + y * layoutRoom.size.x)
+                w.int(fire?.let { (it.health * 100f).roundToInt().coerceAtLeast(1) } ?: 0)
+                w.int(0); w.int(-1)
+            }
+            val config = room?.system?.configuration
+            val station = config?.computerPoint
+            if (room != null && station != null) {
+                w.int(station.x + station.y * room.width)
+                w.int(stationDirection(config.computerDirection))
+            } else {
+                w.int(-1)
+                w.int(STATION_NONE)
             }
         }
 
-        // Breaches: (room, square, health). xftl breach health is 0-1; write
-        // it scaled to vanilla's 0-10 style numbers.
+        // Breaches: (x, y, health), x/y being the breached square in the
+        // ship's grid, layout X/Y_OFFSET included - not a room id and slot,
+        // which vanilla takes for a square outside the ship and drops.
+        // Health is out of 100 (FTL Profile Editor's SavedGameParser).
         val breaches = ArrayList<Triple<Int, Int, Int>>()
         for (room in ship.rooms) {
             for ((idx, breach) in room.breaches.withIndex()) {
                 if (breach != null) {
-                    breaches.add(Triple(room.id, idx, (breach.health * 10f).roundToInt()))
+                    breaches.add(Triple(ship.offset.x + room.x + idx % room.width, ship.offset.y + room.y + idx / room.width, (breach.health * BREACH_HEALTH_SCALE).roundToInt()))
                 }
             }
         }
         w.int(breaches.size)
-        for ((roomId, square, health) in breaches) {
-            w.int(roomId)
-            w.int(square)
+        for ((x, y, health) in breaches) {
+            w.int(x)
+            w.int(y)
             w.int(health)
         }
 
@@ -342,20 +495,20 @@ object VanillaSaveWriter {
             w.bool(weapon.isPowered)
         }
 
-        // Drones: slot entries (in-flight external drones are transient and
-        // dropped, like projectiles).
+        // Drones: slot entries. External drones have no body inside a room.
         val dronesSystem = ship.systems.firstOrNull { it is Drones } as Drones?
         val slotDrones = dronesSystem?.drones?.filterNotNull() ?: emptyList()
         w.int(slotDrones.size)
         for (info in slotDrones) {
+            val external = info.type.type == DroneBlueprint.DroneType.COMBAT ||
+                info.type.type == DroneBlueprint.DroneType.DEFENSE || info.type.type == DroneBlueprint.DroneType.SHIELD ||
+                info.type.type == DroneBlueprint.DroneType.SHIP_REPAIR
+            val bodyCoordinate = if (external) -1 else 0
             w.string(info.type.name)
-            w.bool(info.instance != null)
-            w.bool(true) // player_controlled
-            w.int(0) // body_x
-            w.int(0) // body_y
-            w.int(0) // body_room_id
-            w.int(0) // body_room_square
-            w.int(20) // health
+            w.bool(if (external) info.instance?.isPowered == true else info.instance != null)
+            w.bool(ship == game.player) // Player-controlled.
+            repeat(4) { w.int(bodyCoordinate) } // Body x, y, room and square.
+            w.int(if (external) 1 else 20)
         }
 
         // Augments
@@ -373,35 +526,57 @@ object VanillaSaveWriter {
      * vanilla's loader against the ship section above.
      */
     private fun writeExtendedShipInfo(w: VanillaSaveByteWriter, game: InGameState, ship: Ship) {
-        // Deployed drones: (deployed, armed) per slot drone plus a pod for
-        // types with a flying body. In-flight drones are transient (dropped
-        // like projectiles), so both flags are false.
+        val ships = listOfNotNull(game.player, game.enemy)
+        val owner = ships.indexOf(ship)
+        // Drones: deployed and armed flags, followed by the flight pod for
+        // space drones. A flying combat drone keeps its position and next
+        // waypoint, and an active beam drone the pod that emitted the beam.
         val dronesSystem = ship.systems.firstOrNull { it is Drones } as Drones?
         val slotDrones = dronesSystem?.drones?.filterNotNull() ?: emptyList()
         for (info in slotDrones) {
-            w.bool(false)
-            w.bool(false)
-            writeDronePod(w, info.type.type)
+            val drone = info.instance as? CombatDrone
+            val beam = drone?.let { VanillaBeams.activeDrone(it, ships) }
+            val flying = beam != null || VanillaDrones.inFlight(drone, ships)
+            w.bool(flying)
+            w.bool(info.instance?.isPowered == true)
+            if (flying && drone != null) {
+                VanillaDrones.writeFlightPod(w, drone, ships.indexOf(drone.targetShip), beam != null)
+            } else {
+                writeDronePod(w, info.type.type)
+            }
         }
 
         // Hacking: target + timing fields + a hacking pod.
-        val hacking = ship.systems.firstOrNull { it is Hacking }
+        val hacking = ship.systems.firstOrNull { it is Hacking } as Hacking?
         if (hacking != null && hacking.energyLevels > 0) {
-            w.int(-1) // target room: none
-            w.int(0)
+            val flight = hacking.flyingProbe()
+            val targetSystem = (hacking.landedTarget ?: flight?.target)?.system?.blueprint?.name
+            val targetId = VanillaSaveFormat.SYSTEM_SLOTS.indexOfFirst { it.first == targetSystem }
+            val launched = targetId != -1
+            val goal = (hacking.pulseDuration * VanillaSaveFormat.TICKS_PER_SECOND).toInt()
+            val pulse = hacking.pulseRemaining
+            w.int(targetId) // -1 for none
+            w.bool(launched)
+            w.bool(launched) // Pod visible.
+            w.bool(launched)
+            w.int(if (pulse != null) (goal - pulse * VanillaSaveFormat.TICKS_PER_SECOND).toInt().coerceAtLeast(1) else goal)
+            w.int(goal)
             w.bool(false)
-            w.int(0)
-            w.int(0)
-            w.int(0)
-            w.bool(false)
-            writeDronePod(w, DroneBlueprint.DroneType.HACKING)
+            if (launched && flight != null) {
+                writeFlyingHackingPod(w, flight, if (ship == game.player) 0 else 1)
+            } else {
+                writeDronePod(w, DroneBlueprint.DroneType.HACKING)
+            }
         }
 
-        // Mind control: two scalars.
-        val mind = ship.systems.firstOrNull { it is MindControl }
+        // Mind control: the time since it took hold and how long it lasts
+        // (vanilla's idle timer is full: goal, goal).
+        val mind = ship.systems.firstOrNull { it is MindControl } as MindControl?
         if (mind != null && mind.energyLevels > 0) {
-            w.int(0)
-            w.int(0)
+            val goal = (mind.duration * VanillaSaveFormat.TICKS_PER_SECOND).roundToInt()
+            val left = mind.timeRemaining?.takeIf { mind.controlledCrew != null }
+            w.int(if (left != null) (goal - left * VanillaSaveFormat.TICKS_PER_SECOND).roundToInt().coerceIn(0, goal - 1) else goal)
+            w.int(goal)
         }
 
         // Weapon modules - the count MUST equal the ship section's weapon
@@ -410,24 +585,61 @@ object VanillaSaveWriter {
         val weaponsSystem = ship.systems.firstOrNull { it is Weapons }
         if (weaponsSystem != null && weaponsSystem.energyLevels > 0) {
             w.int(weapons.size)
-            for (weapon in weapons) {
-                writeWeaponModule(w, (weapon.type.chargeTime * 1000).toInt())
+            for ((slot, weapon) in weapons.withIndex()) {
+                val goal = (weapon.type.chargeTime * 1000).toInt()
+                VanillaWeaponQueues.write(w, ships, weapon, goal, (weapon.chargeProgress * goal).toInt(),
+                    10000 + owner * 10000 + slot * 1000)
             }
         }
 
         // Artillery: one module per artillery level; the gun's blueprint id
         // sits on the artillery hardpoint's spec (same lookup Artillery uses).
-        for (artillery in ship.artillery) {
+        for ((slot, artillery) in ship.artillery.withIndex()) {
             if (artillery.energyLevels <= 0) continue
             val bpId = artillery.configuration.spec.weapon
             val chargeTime = if (bpId != null)
                 (game.blueprintManager[bpId] as? AbstractWeaponBlueprint)?.chargeTime ?: 10f
             else 10f
-            writeWeaponModule(w, (chargeTime * 1000).toInt())
+            val goal = (chargeTime * 1000).toInt()
+            val mount = artillery.beamMountPosition
+            VanillaWeaponQueues.write(w, ships, artillery.transferWeapon, goal,
+                (artillery.chargeProgress * goal).toInt().coerceIn(0, goal),
+                30000 + owner * 10000 + slot * 1000, ConstPoint(mount.x, mount.y))
         }
 
         // Standalone (system-less) drones: none.
         w.int(0)
+    }
+
+    private fun writeFlyingHackingPod(w: VanillaSaveByteWriter, flight: Hacking.FlyingProbe, owner: Int) {
+        val destination = 1 - owner
+        val position = flight.position
+        val approach = flight.approach
+        val attach = flight.attach
+        // Vanilla holds the probe just outside the hull, twenty pixels before attachment.
+        val goalX = if (flight.incoming) attach.x + approach.x * 20 else position.x
+        val goalY = if (flight.incoming) attach.y + approach.y * 20 else -1000
+        w.int(0) // Death timer.
+        w.int(if (flight.incoming) destination else owner)
+        w.int(destination)
+        repeat(2) {
+            w.int((position.xf * 1000).roundToInt())
+            w.int((position.yf * 1000).roundToInt())
+        }
+        w.int(goalX * 1000); w.int(goalY * 1000)
+        repeat(6) { w.int(Int.MIN_VALUE) } // Unset waypoints.
+        w.int(500) // Buildup timer, in ticks.
+        repeat(3) { w.int(0) }
+        val angle = if (flight.incoming) (approach.opposite.angle - 90) * 1000 else -90000
+        w.int(angle)
+        w.int(Int.MAX_VALUE) // Hops to live.
+        repeat(3) { w.int(0) }
+        w.int(-1000)
+        repeat(4) { w.int(0) }
+        repeat(7) { w.int(0) } // Death animation.
+        w.int(attach.x * 1000); w.int(attach.y * 1000)
+        w.bool(false); w.bool(false) // Arrived and finished setup.
+        repeat(14) { w.int(0) } // Landing and extension animations.
     }
 
     /** A drone pod: transient flight state, written as inert defaults. */
@@ -436,9 +648,10 @@ object VanillaSaveWriter {
             DroneBlueprint.DroneType.REPAIR, DroneBlueprint.DroneType.BATTLE -> return
             else -> {}
         }
-        // mourning, space, dest, pos x10, ticks x6, hops, pi, rho, overload,
-        // tau, upsilon, dpos x2, death anim (2 bools + 5 ints)
-        repeat(3 + 10 + 6 + 6 + 2) { w.int(0) }
+        // 29 ints, then the death animation (2 bools + 5 ints). Vanilla reads
+        // a fixed size: short pods shift everything after them, and what it
+        // reads as the weapon modules' count then crashes it.
+        repeat(29) { w.int(0) }
         w.bool(false); w.bool(false)
         repeat(5) { w.int(0) }
         when (type) {
@@ -458,52 +671,25 @@ object VanillaSaveWriter {
         }
     }
 
-    /**
-     * A weapon module: per-gun charge/targeting state. The defaults match
-     * the template's fresh-loadout modules (the only bytes of this structure
-     * vanilla has ever been proven to accept from us).
-     */
-    private fun writeWeaponModule(w: VanillaSaveByteWriter, coolGoalMs: Int) {
-        w.int(0) // cool
-        w.int(coolGoalMs)
-        w.int(0) // subcool
-        w.int(0) // subgoal
-        w.int(0) // boost
-        w.int(0) // charge
-        w.int(0) // targets count
-        w.int(0) // prev targets count
-        w.bool(false) // autofire
-        w.bool(false) // fire_ready
-        w.int(-1) // target_id
-        // anim: (bool, bool, 5 ints)
-        w.bool(true); w.bool(false)
-        w.int(0); w.int(0); w.int(1000); w.int(0); w.int(0)
-        w.int(0) // protract
-        w.bool(false) // firing
-        w.bool(false) // phi
-        w.int(-1) // anim_charge
-        // charge_anim
-        w.bool(false); w.bool(false)
-        w.int(0); w.int(0); w.int(1000); w.int(-1000); w.int(-1000)
-        w.int(-1) // last_proj
-        w.int(0) // pending projectiles
-    }
-
-    private fun writeCrew(w: VanillaSaveByteWriter, game: InGameState, member: LivingCrew) {
+    /** A crewmember; with [cloneRoom], one waiting there to be cloned ([deathOrder]th). */
+    private fun writeCrew(
+        w: VanillaSaveByteWriter, game: InGameState, member: LivingCrew,
+        cloneRoom: Room? = null, deathOrder: Int = -1
+    ) {
         w.string(member.info.name)
         w.string(member.blueprint.name)
         w.bool(false) // boarding_drone
-        w.int(member.health.roundToInt())
+        w.int(if (cloneRoom != null) 0 else member.health.roundToInt())
 
         // Sprite position + room/square. Vanilla's sprite frame includes the
         // ship's layout offset - without it crew render outside the hull on
         // load. 17 = half a room-square, centring the crew in their square.
-        val standing = member.standingPosition
-        val room = standing?.room ?: member.room
+        val standing = member.standingPosition.takeIf { cloneRoom == null }
+        val room = cloneRoom ?: standing?.room ?: member.room
         val squareX = standing?.x ?: 0
         val squareY = standing?.y ?: 0
         val square = squareY * room.width + squareX
-        val off = member.room.ship.offset
+        val off = room.ship.offset
         val spriteX = xyz.znix.xftl.Constants.ROOM_SIZE * (room.x + off.x + squareX) + 17
         val spriteY = xyz.znix.xftl.Constants.ROOM_SIZE * (room.y + off.y + squareY) + 17
         w.int(spriteX)
@@ -512,8 +698,8 @@ object VanillaSaveWriter {
         w.int(square)
         w.bool(member.ownerShip === game.player)
 
-        w.int(0) // clone_ready
-        w.int(-1) // death_order
+        w.int(if (cloneRoom != null) 1 else 0) // clone_ready
+        w.int(deathOrder)
 
         // Sprite tints: (0, colour index) matches real saves.
         w.int(2)
@@ -534,10 +720,10 @@ object VanillaSaveWriter {
 
         // Skills: xftl keeps 0..2 progress (1 = one colour change); vanilla
         // stores the number of performed actions, which is progress divided
-        // by amountPerAction.
+        // by the crewmember's progress per action.
         for (skill in Skill.entries) {
             val progress = member.info.skills[skill] ?: 0f
-            w.int((progress / skill.amountPerAction).roundToInt())
+            w.int((progress / member.skillAmountPerAction(skill)).roundToInt())
         }
 
         // Humans have a visual gender (colour < base colour count = male);
@@ -550,7 +736,7 @@ object VanillaSaveWriter {
         // doesn't track these.
         repeat(5) { w.int(0) }
 
-        w.int(0) // stun_ticks
+        w.int((member.stunTimer * VanillaSaveFormat.TICKS_PER_SECOND).roundToInt()) // stun_ticks
         w.int(0) // health_boost
         w.int(-1) // clonebay_priority
         w.int(0) // damage_boost
@@ -614,7 +800,7 @@ object VanillaSaveWriter {
         w.int((system.damageProgress * VanillaSaveFormat.TICKS_PER_SECOND).toInt())
         w.int(0) // battery_power
         w.int(system.hackedBy?.powerSelected ?: 0)
-        w.bool(system.isHackActive)
+        w.bool(system.hackedBy != null) // the probe is on it, pulsing or not
         // Every system in a real FTL 1.6.14 save carries this triple: an
         // effectively-unlimited temporary capacity cap, no temporary loss,
         // and a divisor of one. Writing zeros instead makes vanilla treat the
@@ -649,18 +835,20 @@ object VanillaSaveWriter {
             w.int(180)
         }
 
-        w.bool(visited) // seen
+        w.bool(visited || beacon.vanillaSeen) // seen
 
-        val ship = beacon.ship
+        // (the flagship is on its boss, not on the beacon it's at)
+        val flagship = game.enemy?.takeIf { it.boss != null && it.health > 0 && beacon === game.currentBeacon }
+        val ship = beacon.ship ?: flagship
         w.bool(ship != null)
         if (ship != null) {
-            w.string(beacon.event.deserialisationId)
+            w.string(beacon.vanillaShipEvent ?: if (flagship != null) "LONG_FLEET" else vanillaEventName(beacon.event))
             w.string(ship.spec?.autoBlueprint?.resolve()?.name ?: "")
             w.int(ship.generationSeed ?: 0)
         }
 
         w.int(if (beacon.isOvertaken) 1 else 0) // fleet_presence
-        w.bool(false) // under_attack
+        w.bool(beacon.isUnderAttack) // under_attack
 
         w.bool(beacon.hasStore)
         if (beacon.hasStore) {
@@ -731,6 +919,15 @@ object VanillaSaveWriter {
      * been byte-verified against vanilla's own writer - see the validation
      * checklist.
      */
+
+    /** Vanilla's station direction: 0 down, 1 right, 2 up, 3 left. */
+    private fun stationDirection(dir: Direction?): Int = when (dir) {
+        Direction.DOWN -> 0
+        Direction.RIGHT -> 1
+        Direction.UP -> 2
+        Direction.LEFT -> 3
+        else -> STATION_NONE
+    }
 
     private val Difficulty.saveFormatValue: Int
         get() = when (this) {

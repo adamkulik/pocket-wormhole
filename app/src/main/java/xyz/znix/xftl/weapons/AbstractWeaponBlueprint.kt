@@ -138,7 +138,7 @@ abstract class AbstractWeaponBlueprint(xml: Element) : Blueprint(xml) {
     }
 
     class SoundList(elem: Element) {
-        private val names: List<String> = elem.getChildren("sound").map { it.textTrim }
+        internal val names: List<String> = elem.getChildren("sound").map { it.textTrim }
         private var soundsInternal: List<FTLSound?>? = null
 
         /**

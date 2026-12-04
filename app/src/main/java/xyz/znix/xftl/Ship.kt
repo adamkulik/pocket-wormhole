@@ -58,7 +58,13 @@ class Ship(
 
     // Helper methods, providing quick access to important stuff from the blueprint
     val name: String get() = type.name
-    val maxHealth: Int get() = type.maxHealth
+    val maxHealth: Int get() = type.maxHealth + hullBonus
+
+    /**
+     * Extra hull points on top of the blueprint's - generated enemies get
+     * more hull the further into the game they are, see ShipGenerator.
+     */
+    var hullBonus: Int = 0
     val isPlayerShip: Boolean get() = type.isPlayerShip
     val isUsingBossUI: Boolean get() = boss?.useBossShipUI ?: false
     val isAutoScout: Boolean get() = type.isAutoScout
@@ -78,7 +84,6 @@ class Ship(
      * If this ship is a boss, this points to its manager. Null otherwise.
      */
     var boss: BossManager? = boss
-        private set // Mutable only for deserialisation
 
     val rooms: List<Room>
     val doors: List<Door>
@@ -169,6 +174,7 @@ class Ship(
     val projectiles: MutableList<IProjectile> = ArrayList()
 
     val inboundBeams: MutableList<BeamBlueprint.BeamInstance> = ArrayList()
+    internal val detachedBeams = ArrayList<BeamBlueprint.BeamInstance>()
     val animations: MutableList<FloatingAnimation> = ArrayList()
 
     // Cosmetic laser bolts fired between fighting crewmembers.
@@ -224,7 +230,12 @@ class Ship(
     var dronesCount: Int = 0
 
     // How much scrap the player has
-    var scrap: Int = if (sys.difficulty == Difficulty.EASY) 30 else 10
+    // Vanilla starts runs with 30 scrap on easy, 10 on normal and none on hard
+    var scrap: Int = when (sys.difficulty) {
+        Difficulty.EASY -> 30
+        Difficulty.NORMAL -> 10
+        Difficulty.HARD -> 0
+    }
 
     // How far through charging the FTL drive, 1=fully charged.
     // These only apply to the player, enemies use a fixed timer.
@@ -246,7 +257,7 @@ class Ship(
         get() {
             // For the FTL to charge, the engines and piloting must
             // be working, and a pilot must be present.
-            val hasPilot = isAutoScout || isAutomated || friendlyCrew.any { it.room == piloting!!.room }
+            val hasPilot = isAutoScout || isAutomated || piloting!!.isPilotPresent
             return engines!!.powerSupplied > 0 && piloting!!.undamagedEnergy > 0 && hasPilot
                     && !engines!!.isHackActive && !piloting!!.isHackActive
         }
@@ -1137,6 +1148,11 @@ class Ship(
     }
 
     private fun updateExterior(dt: Float) {
+        detachedBeams.removeAll { beam ->
+            beam.update(dt, 0f, false)
+            !beam.isFiring
+        }
+
         // Walk backwards, since projectiles may remove themselves
         for (i in projectiles.size - 1 downTo 0) {
             projectiles[i].update(dt, this)
@@ -1541,6 +1557,8 @@ class Ship(
 
         // Remove all incoming and outgoing projectiles
         projectiles.clear()
+        detachedBeams.forEach { it.onJump() }
+        detachedBeams.clear()
 
         // Clear the power-surge drones (they belong to the fight we're
         // leaving, not the one we're arriving at).
@@ -2009,7 +2027,9 @@ class Ship(
             // dodged while cloaked (GitHub issue #172; FTL wiki, Crew skills:
             // "Skill is also not gained when your ship is cloaked"). This
             // covers every miss roll - projectiles, bombs and asteroids.
-            if (!isCloakActive) {
+            // Nor out of combat: asteroids dodged after the fight is over
+            // don't train anyone (wiki, Crew skills).
+            if (!isCloakActive && sys.getEnemyOf(this) != null) {
                 piloting?.addSkillPoint(Skill.PILOTING)
                 engines?.addSkillPoint(Skill.ENGINES)
             }
@@ -2164,6 +2184,7 @@ class Ship(
         SaveUtil.addAttrFloat(elem, "ftlProgress", ftlChargeProgress)
         SaveUtil.addAttrInt(elem, "reactorPower", purchasedReactorPower)
         SaveUtil.addAttrInt(elem, "health", health)
+        SaveUtil.addTagInt(elem, "hullBonus", hullBonus, 0)
 
         SaveUtil.addTagInt(elem, "escapeHealth", escapeHealth, 0)
         SaveUtil.addTagInt(elem, "surrenderHealth", surrenderHealth, 0)
@@ -2336,6 +2357,14 @@ class Ship(
             projectile.saveToXML(projectileElem, refs)
             projectilesElem.addContent(projectileElem)
         }
+        for (beam in detachedBeams) {
+            if (!beam.isFiring || !refs.contains(beam.ship)) continue
+            val beamElem = Element("detachedBeam")
+            SaveUtil.addAttrRef(beamElem, "owner", refs, beam.ship)
+            SaveUtil.addAttr(beamElem, "type", beam.type.name)
+            beam.saveToXML(beamElem, refs)
+            projectilesElem.addContent(beamElem)
+        }
         elem.addContent(projectilesElem)
     }
 
@@ -2350,6 +2379,7 @@ class Ship(
 
         ftlChargeProgress = SaveUtil.getAttrFloat(rootElem, "ftlProgress")
         purchasedReactorPower = SaveUtil.getAttrInt(rootElem, "reactorPower")
+        hullBonus = SaveUtil.getOptionalTagInt(rootElem, "hullBonus") ?: 0
         health = SaveUtil.getAttrInt(rootElem, "health")
 
         escapeHealth = SaveUtil.getOptionalTagInt(rootElem, "escapeHealth") ?: 0
@@ -2470,6 +2500,15 @@ class Ship(
         for (projectileElem in rootElem.getChild("projectiles").getChildren("projectile")) {
             val serialisationType = SaveUtil.getAttr(projectileElem, "loadType")
             IProjectile.loadFromXML(sys, projectileElem, refs, serialisationType) { projectiles += it }
+        }
+        for (beamElem in rootElem.getChild("projectiles").getChildren("detachedBeam")) {
+            val type = sys.blueprintManager[SaveUtil.getAttr(beamElem, "type")] as BeamBlueprint
+            val ownerRef = SaveUtil.getAttr(beamElem, "owner")
+            refs.asyncResolve(Ship::class.java, ownerRef) { owner ->
+                val beam = type.BeamInstance(requireNotNull(owner))
+                beam.loadFromXML(beamElem, refs)
+                detachedBeams += beam
+            }
         }
 
         updateCrewReservedSlots()

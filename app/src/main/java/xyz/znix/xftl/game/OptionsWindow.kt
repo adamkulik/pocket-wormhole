@@ -1,52 +1,36 @@
 package xyz.znix.xftl.game
 
-import xyz.znix.xftl.f
 import xyz.znix.xftl.math.ConstPoint
 import xyz.znix.xftl.math.IPoint
 import xyz.znix.xftl.rendering.Graphics
-import xyz.znix.xftl.ui.Slider
-import xyz.znix.xftl.ui.WidgetContainer
+import xyz.znix.xftl.sys.Input
+import xyz.znix.xftl.sys.PlatformSpecific
 
-class OptionsWindow(val game: InGameState, val close: () -> Unit) : Window() {
-    private val widgetTree: WidgetContainer = game.uiLoader.load("options").mainWidget
+/** In-flight host for the same settings panel used by the title screen. */
+class OptionsWindow(game: InGameState, close: () -> Unit) : Window() {
+    private val fonts = PanelFonts { game.getFont(it) }
+    private val panel = SettingsPanel(
+        fonts.title, fonts.text, fonts.button,
+        game.mainGame.profile,
+        if (PlatformSpecific.INSTANCE.isTouchUi) null else ({ game.shipUI.showKeybindWindow() }),
+        close
+    )
+    private var mouseX = 0
+    private var mouseY = 0
 
-    private val soundSlider = widgetTree.byId["sound"] as Slider
-    private val musicSlider = widgetTree.byId["music"] as Slider
+    override val size: IPoint = ConstPoint(1280, 720)
+    override val appliesSelfTint = true
 
-    override val size: IPoint get() = widgetTree.root.size
+    override fun draw(g: Graphics) = panel.draw(g, mouseX, mouseY)
 
-    init {
-        buttons += widgetTree.buildButtons(game, this, ConstPoint.ZERO)
-
-        soundSlider.value = game.mainGame.profile.soundVolume
-        musicSlider.value = game.mainGame.profile.musicVolume
-
-        soundSlider.changeListener = this::updateVolumes
-        musicSlider.changeListener = this::updateVolumes
-
-        widgetTree.addButtonListener("keybinds") {
-            game.shipUI.showKeybindWindow()
-        }
+    override fun updateUI(x: Int, y: Int) {
+        mouseX = x
+        mouseY = y
     }
 
-    override fun draw(g: Graphics) {
-        g.pushTransform()
-        g.translate(position.x.f, position.y.f)
-
-        widgetTree.draw(g)
-
-        g.popTransform()
+    override fun mouseClick(button: Int, x: Int, y: Int) {
+        if (button == Input.MOUSE_LEFT_BUTTON) panel.mouseClicked(x, y)
     }
 
-    override fun escapePressed() {
-        updateVolumes()
-        game.mainGame.profile.markDirty()
-
-        close()
-    }
-
-    private fun updateVolumes() {
-        game.mainGame.profile.soundVolume = soundSlider.value
-        game.mainGame.profile.musicVolume = musicSlider.value
-    }
+    override fun escapePressed() = panel.escapePressed()
 }

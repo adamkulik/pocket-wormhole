@@ -26,7 +26,24 @@ abstract class LivingCrew(blueprint: CrewBlueprint, anims: Animations, room: Roo
 
     override val repairSpeed: Float get() = 1f + REPAIR_SKILL_BONUS[getSkillLevel(Skill.REPAIRS).ordinal] / 100f
 
-    override val attackDamageMult: Float get() = 1f + COMBAT_SKILL_BONUS[getSkillLevel(Skill.COMBAT).ordinal] / 100f
+    override val attackDamageMult: Float
+        get() = (1f + COMBAT_SKILL_BONUS[getSkillLevel(Skill.COMBAT).ordinal] / 100f) *
+                (1f + MIND_CONTROL_DAMAGE_BONUS.getOrElse(mindControlLevel) { 0f })
+
+    /** This race's health, before any boost. */
+    protected open val raceMaxHealth: Float get() = 100f
+
+    /**
+     * Mind control at level 2 and 3 makes the controlled crewmember tougher
+     * and stronger (wiki, Mind Control: "+15 Health, +25% combat damage
+     * boost" at level 2, "+30 Health, +100% combat damage boost" at level 3),
+     * following the controlling system's current power.
+     */
+    private val mindControlLevel: Int get() = mindControlledBy?.powerSupplied ?: 0
+    private val healthBoost: Float get() = MIND_CONTROL_HEALTH_BONUS.getOrElse(mindControlLevel) { 0f }
+    private var appliedHealthBoost = 0f
+
+    final override val maxHealth: Float get() = raceMaxHealth + healthBoost
 
     open val isMindControlResistant: Boolean get() = false
 
@@ -146,6 +163,16 @@ abstract class LivingCrew(blueprint: CrewBlueprint, anims: Animations, room: Roo
             mindControlAnimation?.update(dt)
         }
 
+        // The mind control health boost comes with the control (and with
+        // more power on it), and goes again when it ends or loses power.
+        val boost = healthBoost
+        if (boost != appliedHealthBoost) {
+            if (boost > appliedHealthBoost)
+                health += boost - appliedHealthBoost
+            appliedHealthBoost = boost
+            health = health.coerceAtMost(maxHealth)
+        }
+
         super.update(dt)
 
         // Countdown how long the experience indicator stays on this
@@ -233,9 +260,9 @@ abstract class LivingCrew(blueprint: CrewBlueprint, anims: Animations, room: Roo
         // Deduct 20% (of a single level) from all skills. This deduction
         // is then rounded down to an integer number of actions.
         for (skill in Skill.values()) {
-            val actionsToDeduct = (skill.actionsPerLevel * 0.20f).toInt()
+            val actionsToDeduct = (actionsPerLevel(skill) * 0.20f).toInt()
             val oldLevel = info.skills.getValue(skill)
-            val newLevel = (oldLevel - actionsToDeduct * skill.amountPerAction).coerceIn(0f..1f)
+            val newLevel = (oldLevel - actionsToDeduct * skillAmountPerAction(skill)).coerceIn(0f..1f)
             info.skills[skill] = newLevel
         }
     }
@@ -256,7 +283,11 @@ abstract class LivingCrew(blueprint: CrewBlueprint, anims: Animations, room: Roo
 
     override fun onKilledCrew(enemy: AbstractCrew) {
         super.onKilledCrew(enemy)
-        addSkillPoint(Skill.COMBAT)
+
+        // Destroying an onboard drone (an anti-personnel or boarding drone,
+        // which fight like crew) gives no experience (wiki, Crew skills).
+        if (enemy is LivingCrew)
+            addSkillPoint(Skill.COMBAT)
     }
 
     override fun onSabotagedSystem(system: AbstractSystem) {
@@ -270,9 +301,15 @@ abstract class LivingCrew(blueprint: CrewBlueprint, anims: Animations, room: Roo
     /**
      * A quick way for systems to credit the crewmember with performing a single action.
      */
+    /** The actions to make one colour change of [skill] (humans need fewer). */
+    open fun actionsPerLevel(skill: Skill): Int = skill.actionsPerLevel
+
+    /** The progress (0-1) one action of [skill] gives. */
+    fun skillAmountPerAction(skill: Skill): Float = 1f / (actionsPerLevel(skill) * 2f)
+
     fun addSkillPoint(skill: Skill) {
         val oldProgress = info.skills.getValue(skill)
-        val newProgress = (oldProgress + skill.amountPerAction).coerceIn(0f..1f)
+        val newProgress = (oldProgress + skillAmountPerAction(skill)).coerceIn(0f..1f)
         info.skills[skill] = newProgress
 
         // Show the experience indicator on this crewmember's crew box -
@@ -331,6 +368,10 @@ abstract class LivingCrew(blueprint: CrewBlueprint, anims: Animations, room: Roo
     companion object {
         val REPAIR_SKILL_BONUS = listOf(0, 10, 20)
         val COMBAT_SKILL_BONUS = listOf(0, 10, 20)
+
+        // By the controlling Mind Control system's power (0-3).
+        private val MIND_CONTROL_HEALTH_BONUS = listOf(0f, 0f, 15f, 30f)
+        private val MIND_CONTROL_DAMAGE_BONUS = listOf(0f, 0f, 0.25f, 1f)
 
         /**
          * How long (in seconds) the experience indicator stays visible
@@ -626,18 +667,25 @@ enum class Skill(
      * to increase their skill level from 0->50% or 50->100% (a single
      * colour change).
      */
-    val actionsPerLevel: Int
+    val actionsPerLevel: Int,
+
+    /**
+     * The same for humans, who learn about 10% faster (wiki, Humans:
+     * "-10% experience requirements", XP/level 13/13/50/58/16/7).
+     */
+    val humanActionsPerLevel: Int
 ) {
-    PILOTING("pilot", 15),
-    ENGINES("engines", 15),
-    SHIELDS("shields", 55),
-    WEAPONS("weapons", 65),
-    REPAIRS("repair", 18),
-    COMBAT("combat", 8),
+    PILOTING("pilot", 15, 13),
+    ENGINES("engines", 15, 13),
+    SHIELDS("shields", 55, 50),
+    WEAPONS("weapons", 65, 58),
+    REPAIRS("repair", 18, 16),
+    COMBAT("combat", 8, 7),
     ;
 
     val iconPath: String = "img/people/skill_${xmlName}_white.png"
 
+    // For non-humans; crew use LivingCrew.skillAmountPerAction.
     // Divide by 2f since the skill level from 0-1 represents the range
     // of no skills to yellow (with green being 0.5), while actionsPerLevel
     // is the number of actions to make one colour change (or 0.5 progress).

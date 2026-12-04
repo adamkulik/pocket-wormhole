@@ -148,6 +148,9 @@ public class MainGame implements Game {
         switchToShipSelect();
     }
 
+    /** Why the last {@link #continueVanillaSave()} failed, to show the player. */
+    public String lastVanillaSaveError;
+
     /**
      * Try to continue from a vanilla-format continue.sav, e.g. one copied in
      * from a PC install. The save is consumed on success so stale copies
@@ -156,6 +159,7 @@ public class MainGame implements Game {
      * @return true if a run was loaded
      */
     public boolean continueVanillaSave() {
+        lastVanillaSaveError = null;
         Path path = getVanillaSavePath();
         if (!Files.exists(path)) {
             return false;
@@ -171,8 +175,15 @@ public class MainGame implements Game {
                     tiles.add(room.getSize().getX() * room.getSize().getY());
                 }
                 return new kotlin.Pair<>(tiles, bp.getDoors().size());
-            });
+            }, droneId -> {
+                Object bp = content.blueprintManager.getBlueprints().get(droneId);
+                return bp instanceof xyz.znix.xftl.weapons.DroneBlueprint
+                        ? ((xyz.znix.xftl.weapons.DroneBlueprint) bp).getType() : null;
+            }, bpId -> content.blueprintManager.getShip(bpId).getArtilleryCount());
             setCurrentState(new InGameState(this, getGameContent(data.getAdvanced()), data));
+            // Save the imported run as a regular one straight away, as the
+            // vanilla save is moved aside below.
+            writeRunSave();
             // Consumed: rename to a backup so it can't shadow newer saves.
             try {
                 Files.move(path, path.resolveSibling("continue-imported.sav"),
@@ -187,6 +198,7 @@ public class MainGame implements Game {
             // can retry after installing it.
             System.err.println("Failed to load vanilla-format save (file kept):");
             ex.printStackTrace(System.err);
+            lastVanillaSaveError = ex.toString();
             return false;
         }
     }
@@ -196,6 +208,45 @@ public class MainGame implements Game {
      */
     public void exitGame() {
         gameContainer.exit();
+    }
+
+    /**
+     * How many game-time steps run per frame: 1 is normal speed. Not a
+     * vanilla feature (it's what the ftlspeed mod does for vanilla). It
+     * lives here so it carries over between runs, but isn't saved.
+     */
+    private int gameSpeed = 1;
+
+    /** The speeds the speed button cycles through. The fast ones are for
+     * grinding, eg training crew at an asteroid field. */
+    private static final int[] GAME_SPEEDS = {1, 2, 4, 8, 16, 32};
+
+    /** The fastest speeds the button can be limited to, in OPTIONS / GAMEPLAY. */
+    public static final int[] GAME_SPEED_LIMITS = {4, 8, 16, 32};
+
+    public int getGameSpeed() {
+        // Turning the button off in OPTIONS goes back to normal speed.
+        if (!getProfile().getGameSpeedButton())
+            return 1;
+        return Math.min(gameSpeed, getProfile().getGameSpeedMax());
+    }
+
+    /** Go straight back to normal speed. */
+    public void resetGameSpeed() {
+        gameSpeed = 1;
+    }
+
+    /** Step to the next speed, wrapping back to 1 after the fastest allowed. */
+    public void cycleGameSpeed() {
+        int current = getGameSpeed();
+        int next = GAME_SPEEDS[0];
+        for (int speed : GAME_SPEEDS) {
+            if (speed > current && speed <= getProfile().getGameSpeedMax()) {
+                next = speed;
+                break;
+            }
+        }
+        gameSpeed = next;
     }
 
     /**
@@ -228,6 +279,8 @@ public class MainGame implements Game {
         deleteRunSave();
         InGameState inGameState = new InGameState(this, getGameContent(advancedEdition), shipName, difficulty, customised);
         setCurrentState(inGameState);
+        // Saved right away: otherwise there's no save until the first jump.
+        writeRunSave();
     }
 
     public void restartGame() {
@@ -320,10 +373,16 @@ public class MainGame implements Game {
         boolean advancedEdition = Boolean.parseBoolean(savedGame.getRootElement().getAttributeValue("enableAE"));
         InGameState inGameState = new InGameState(this, getGameContent(advancedEdition), savedGame);
         setCurrentState(inGameState);
+        // The save was consumed to load it: write it back straight away, or
+        // closing the app before the next jump or event loses the run.
+        writeRunSave();
     }
 
     @Override
     public void update(@NotNull GameContainer gc, float dt) throws SlickException {
+        if (PlatformSpecific.INSTANCE.getSaveSync() != null) {
+            PlatformSpecific.INSTANCE.getSaveSync().pump(this);
+        }
         currentState.update(gc, dt);
 
         // If the profile needs saving, do that now. This means that if there's
@@ -421,6 +480,9 @@ public class MainGame implements Game {
      */
     public void onRunEnded() {
         deleteRunSave();
+        if (PlatformSpecific.INSTANCE.getSaveSync() != null) {
+            PlatformSpecific.INSTANCE.getSaveSync().runEnded();
+        }
     }
 
     public void quitGame() {
@@ -490,6 +552,9 @@ public class MainGame implements Game {
             Files.createDirectories(vanillaPath.getParent());
             Files.write(vanillaTemp, vanillaBytes);
             Files.move(vanillaTemp, vanillaPath, StandardCopyOption.REPLACE_EXISTING);
+            if (PlatformSpecific.INSTANCE.getSaveSync() != null) {
+                PlatformSpecific.INSTANCE.getSaveSync().saved(vanillaBytes);
+            }
         } catch (Exception ex) {
             System.err.println("Failed to write vanilla-format save:");
             ex.printStackTrace(System.err);

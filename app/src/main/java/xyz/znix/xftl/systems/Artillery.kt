@@ -19,13 +19,19 @@ import kotlin.math.max
 class Artillery(blueprint: SystemBlueprint) : MainSystem(blueprint) {
 
     private lateinit var weapon: AbstractWeaponInstance
+    internal val transferWeapon get() = weapon
+
+    internal val poweredBeam: BeamBlueprint.BeamInstance?
+        get() = if (powerSupplied > 0) weapon as? BeamBlueprint.BeamInstance else null
+
+    internal val beamMountPosition get() = hardpoint.position
 
     // Charging appears to work in vanilla based on preserving your charge
     // progress fraction while changing power. This means that if you charge
     // the bar to half way on one power then finish it on four power, it's
     // going to take the average of 50 and 20 seconds.
-    private var chargeProgress: Float = 0f
-        set(value) {
+    var chargeProgress: Float = 0f
+        private set(value) {
             field = value.coerceIn(0f..1f)
         }
 
@@ -34,8 +40,9 @@ class Artillery(blueprint: SystemBlueprint) : MainSystem(blueprint) {
     override val title: GameText? get() = weapon.type.title
     override val description: GameText? get() = weapon.type.desc
 
+    // Artillery goes up to level 4: there's no button_artillery_5.png.
     private val barImages: List<Image> by onInit { game ->
-        (1..5).map { game.getImg("img/systemUI/button_artillery_$it.png") }
+        (1..4).map { game.getImg("img/systemUI/button_artillery_$it.png") }
     }
 
     // The blueprint's cooldown is correct for a level-2 artillery system.
@@ -138,7 +145,7 @@ class Artillery(blueprint: SystemBlueprint) : MainSystem(blueprint) {
         val boxX = x + 22 - 6
         val boxY = y - 53 - 6
 
-        val imageId = max(0, powerSupplied - 1)
+        val imageId = (powerSupplied - 1).coerceIn(barImages.indices)
 
         // Draw the image of the box the charge bar sits in
         barImages[imageId].draw(boxX, boxY)

@@ -70,6 +70,20 @@ class Sector {
     val bosses = ArrayList<BossManager>()
 
     /**
+     * The quests delayed from the last sector that the layout already placed,
+     * like vanilla does at the end of its map generation (not saved: only
+     * used on arrival, see InGameState.setCurrentBeacon).
+     */
+    val placedQuests = ArrayList<Event>()
+
+    /**
+     * Vanilla's nebula images on the beacon map (x, y, width, height), from
+     * the layout. Empty for sectors from older saves.
+     */
+    var nebulaImages: List<IntArray> = emptyList()
+        private set
+
+    /**
      * The seed used to lay out this sector's beacons, written to
      * vanilla-format saves. Our layout algorithm differs from vanilla's, so
      * this is only self-consistent for our own loader.
@@ -90,8 +104,10 @@ class Sector {
          * The list of events that should be used in this sector. Each beacon will be assigned an event from
          * this list, but no two beacons will share an event (unless that event appears twice in the list).
          *
-         * This assignment is random, and the order of the items in the list does not matter. If there are
-         * more events in the list than beacons in the sector, a random set of the events will go unused.
+         * Which beacon gets which event is random, but the order of the list matters: if there are more
+         * events than beacons, the ones at the end go unused. Like vanilla, which places the sector's
+         * events in the order sector_data.xml lists them - the important ones (eg the rebel mini-boss
+         * sector's FLAGSHIP_CONSTRUCTION) first - each on a random free beacon, until it runs out.
          *
          * If the list of events is shorter than the number of beacons we generate, those beacons will all
          * have the filler event.
@@ -99,14 +115,19 @@ class Sector {
         events: List<Event>,
 
         specialEvents: GameMap.SpecialEvents,
-        difficulty: Difficulty
+        difficulty: Difficulty,
+
+        /** Everything random about the layout comes from here; see [GameMap.generateSector]. */
+        rand: Random,
+        layoutSeed: Int
     ) {
         this.info = info
+        this.layoutSeed = layoutSeed
 
-        val eventPool = ArrayDeque(events.shuffled())
-
-        val rand = Random.Default
-        layoutSeed = Random.nextInt()
+        // The beacons are generated in a random order (from random grid
+        // cells), so handing the events out in the list's order puts each on
+        // a random beacon.
+        val eventPool = ArrayDeque(events)
 
         // Generate a random 6x6 grid. Each beacon to be placed will be offset from one position on the grid.
         val grid = ArrayList<IPoint>()
@@ -128,7 +149,7 @@ class Sector {
         var skipped = 0
         val beaconCount = GRID_SIZE.x * GRID_SIZE.y - rand.nextInt(3)
         for (i in 1..beaconCount) {
-            val gridPos = grid.random()
+            val gridPos = grid.random(rand)
             grid.remove(gridPos)
 
             // There's a 20% chance to omit a given beacon. See doc/sector-map.
@@ -175,37 +196,37 @@ class Sector {
                 else -> 2..3
             }
             if (gridPos.x in exitRange && tmpFinishBeacon == null) {
-                event = specialEvents.exit.resolve()
+                event = specialEvents.exit.resolve(rand)
                 isFinish = true
 
                 if (isLastStand) {
-                    event = specialEvents.fedBase.resolve()
+                    event = specialEvents.fedBase.resolve(rand)
                 }
             }
 
             // Same goes for the start beacon
             if (gridPos.x == 0 && tmpStartBeacon == null) {
-                event = type.startEvent.resolve()
+                event = type.startEvent.resolve(rand)
                 isStart = true
 
                 // If this is the very first beacon in the game, it's replaced
                 // with the START_GAME event.
                 if (sectorNumber == 0) {
-                    event = specialEvents.startGame.resolve()
+                    event = specialEvents.startGame.resolve(rand)
                 }
             }
 
             // Otherwise, just use a standard beacon from our event pool - or
             // if we ran out of those, use a filler event.
             if (event == null) {
-                event = eventPool.pollFirst() ?: specialEvents.filler.resolve()
+                event = eventPool.pollFirst() ?: specialEvents.filler.resolve(rand)
             }
 
             val beacon = Beacon(
                 pos.const, event,
                 isFinish && !isLastStand,
                 isFinish && isLastStand,
-                Random.nextInt()
+                rand.nextInt()
             )
             require(beacon.gridPos posEq gridPos)
             beacons += beacon
@@ -245,6 +266,65 @@ class Sector {
         dangerZoneCentre = Point(-959, rand.nextInt(50, 300))
 
         // The flagship is set up by GameMap.generateSector
+    }
+
+    /**
+     * A sector laid out the way vanilla does it ([VanillaSectorLayout]), from
+     * [layoutSeed]: [events] is the event for each of the layout's beacons.
+     */
+    constructor(info: GameMap.SectorInfo, layout: VanillaSectorLayout, layoutSeed: Int, events: List<Event>) {
+        this.info = info
+        this.layoutSeed = layoutSeed
+
+        // In vanilla's order, so the beacon indices match vanilla saves
+        for ((i, vb) in layout.beacons.withIndex()) {
+            // In the last stand the exit is the rebel base
+            val beacon = Beacon(
+                ConstPoint(vb.x, vb.y), events[i],
+                vb.isExit && !layout.isLastStand, vb.isExit && layout.isLastStand, Random.nextInt()
+            )
+            beacon.inNebula = vb.nebula
+            beacons += beacon
+        }
+        for ((i, vb) in layout.beacons.withIndex()) {
+            beacons[i].bindSector(this, vb.links.map { beacons[layout.beacons.indexOf(it)] })
+        }
+
+        startBeacon = beacons[layout.beacons.indexOf(layout.start)]
+        finishBeacon = beacons[layout.beacons.indexOf(layout.exit)]
+        dangerZoneCentre = Point(layout.fleetX, layout.fleetY)
+        nebulaImages = layout.nebulaRects.map { it.copyOf() }
+    }
+
+    /**
+     * Mark the beacons the rebel fleet takes in the last stand's next turn.
+     *
+     * Vanilla marks one beacon a turn at first and two once the fleet holds
+     * six or more, picked at random from those it doesn't hold yet, except
+     * the federation base. The player's own beacon can be picked.
+     */
+    fun markLastStandTargets(rand: Random) {
+        val held = beacons.count { it.isOvertaken }
+        val count = if (held < LAST_STAND_TWO_TARGETS_AT) 1 else 2
+        val candidates = beacons.filter { !it.isOvertaken && !it.isUnderAttack && !it.isBase }.toMutableList()
+        repeat(count) {
+            if (candidates.isEmpty()) return
+            candidates.removeAt(rand.nextInt(candidates.size)).isUnderAttack = true
+        }
+    }
+
+    /**
+     * Set up the fleet when the last stand is generated: vanilla starts it
+     * holding two beacons, and marks the first one to take.
+     */
+    fun setUpLastStandFleet(rand: Random) {
+        val flagship = bosses.firstOrNull()?.beacon
+        val candidates = beacons.filter { !it.isBase && it != startBeacon && it != flagship }.toMutableList()
+        repeat(LAST_STAND_START_HELD) {
+            if (candidates.isEmpty()) return@repeat
+            candidates.removeAt(rand.nextInt(candidates.size)).isOvertaken = true
+        }
+        markLastStandTargets(rand)
     }
 
     fun getFleetAdvanceFor(beacon: Beacon): Int {
@@ -382,9 +462,21 @@ class Sector {
 
         SaveUtil.addAttrRef(elem, "sectorInfo", refs, info)
 
+        SaveUtil.addAttrInt(elem, "layoutSeed", layoutSeed)
         SaveUtil.addAttrInt(elem, "fleetAdvanceModifier", fleetAdvanceModifier)
+        // Beacons save whether the fleet holds them; older saves didn't.
+        SaveUtil.addAttrBool(elem, "fleetSaved", true)
         SaveUtil.addAttrBool(elem, "mapRevealed", mapRevealed)
         SaveUtil.addPoint(elem, "dangerZoneCentre", dangerZoneCentre)
+
+        for (r in nebulaImages) {
+            val nebElem = Element("nebulaImage")
+            SaveUtil.addAttrInt(nebElem, "x", r[0])
+            SaveUtil.addAttrInt(nebElem, "y", r[1])
+            SaveUtil.addAttrInt(nebElem, "w", r[2])
+            SaveUtil.addAttrInt(nebElem, "h", r[3])
+            elem.addContent(nebElem)
+        }
 
         SaveUtil.addAttrRef(elem, "startBeacon", refs, startBeacon)
         SaveUtil.addAttrRef(elem, "finishBeacon", refs, finishBeacon)
@@ -451,9 +543,16 @@ class Sector {
     constructor(elem: Element, refs: RefLoader, game: InGameState, mapRefs: RefLoader) {
         info = SaveUtil.getAttrRefImmediate(elem, "sectorInfo", mapRefs, GameMap.SectorInfo::class.java)!!
 
+        elem.getAttributeValue("layoutSeed")?.let { layoutSeed = it.toInt() }
         fleetAdvanceModifier = SaveUtil.getAttrInt(elem, "fleetAdvanceModifier")
         mapRevealed = SaveUtil.getAttrBool(elem, "mapRevealed")
         dangerZoneCentre = Point(SaveUtil.getPoint(elem, "dangerZoneCentre"))
+        nebulaImages = elem.getChildren("nebulaImage").map { e ->
+            intArrayOf(
+                SaveUtil.getAttrInt(e, "x"), SaveUtil.getAttrInt(e, "y"),
+                SaveUtil.getAttrInt(e, "w"), SaveUtil.getAttrInt(e, "h")
+            )
+        }
 
         // Use a separate RefLoader to find the start and finish beacons
         val beaconRefs = RefLoader()
@@ -495,6 +594,15 @@ class Sector {
             beacon.bindSector(this, neighbours)
         }
 
+        // Saves from before the fleet state was stored: rebuild it from the
+        // danger zone, which is all that decides it outside the last stand.
+        if (elem.getAttributeValue("fleetSaved") == null && !isLastStand) {
+            for (beacon in beacons) {
+                if (beacon.pos.distToSq(dangerZoneCentre) <= DANGER_ZONE_RADIUS_SQUARED)
+                    beacon.isOvertaken = true
+            }
+        }
+
         beaconRefs.switchToResolveMode()
         startBeacon = SaveUtil.getAttrRefImmediate(elem, "startBeacon", beaconRefs, Beacon::class.java)!!
         finishBeacon = SaveUtil.getAttrRefImmediate(elem, "finishBeacon", beaconRefs, Beacon::class.java)!!
@@ -514,6 +622,9 @@ class Sector {
         val CELL_SIZE = ConstPoint(110, 110)
         const val PADDING = 10
         const val CONNECTION_DISTANCE = 165
+
+        const val LAST_STAND_START_HELD = 2
+        const val LAST_STAND_TWO_TARGETS_AT = 6
 
         const val DANGER_ZONE_RADIUS = 767
         const val DANGER_ZONE_RADIUS_SQUARED = DANGER_ZONE_RADIUS * DANGER_ZONE_RADIUS
