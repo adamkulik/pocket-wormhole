@@ -12,9 +12,6 @@ import xyz.znix.xftl.game.StoreData
 import xyz.znix.xftl.layout.Room
 import xyz.znix.xftl.sector.Beacon
 import xyz.znix.xftl.sector.Event
-import xyz.znix.xftl.sector.TextList
-import xyz.znix.xftl.sector.IEventText
-import xyz.znix.xftl.sector.EventText
 import xyz.znix.xftl.layout.Door
 import xyz.znix.xftl.math.Direction
 import xyz.znix.xftl.math.ConstPoint
@@ -197,7 +194,7 @@ object VanillaSaveWriter {
         // extended info after the player's, and an extra int after nu.
         val nearby = game.enemy?.takeIf { it.health > 0 }
         val tail = VanillaSaveFormat.TAIL_PREFIX
-        writeEncounter(w, nearby, textId(game.currentBeacon.event.text))
+        writeEncounter(w, game, nearby)
         w.bool(nearby != null)
         if (nearby != null) {
             w.bool(nearby.boss != null) // the rebel flagship
@@ -240,14 +237,17 @@ object VanillaSaveWriter {
 
     /**
      * unknown_mu and the encounter: the ship event's seed, the surrender,
-     * escape, destroyed, dead crew, got away and last event ids, an unknown
-     * int, the event text and the affected crew seed, and the choices made.
-     * The text is the current beacon's event's, which vanilla shows again on
-     * loading, like its own saves; no choices, so nothing is replayed. (The
-     * template's encounter was another run's nebula event, which vanilla
-     * replayed: a nebula and boarders at the beacon.)
+     * escape, destroyed, dead crew, got away and last event ids, whether
+     * the event is done with (unknown_alpha), the open window's text and the
+     * affected crew seed, and the choices taken in the beacon's event.
+     *
+     * Vanilla reopens the window with that text, reached through those
+     * choices without doing them again, and none with an empty text. So the
+     * text is the open window's, and empty once the event is over: writing
+     * the event's first text made vanilla ask again after a fight began.
      */
-    private fun writeEncounter(w: VanillaSaveByteWriter, nearby: Ship?, text: String) {
+    private fun writeEncounter(w: VanillaSaveByteWriter, game: InGameState, nearby: Ship?) {
+        val window = game.shipUI?.vanillaEventWindow
         w.int(0) // unknown_mu
         w.int(nearby?.generationSeed ?: 0)
         w.string(VanillaSaveFormat.DEFAULT_SURRENDER_EVENT)
@@ -256,17 +256,12 @@ object VanillaSaveWriter {
         w.string(VanillaSaveFormat.DEFAULT_DEAD_CREW_EVENT)
         w.string("") // got away
         w.string("") // last event
-        w.int(0)
-        w.string(text)
+        w.bool(window == null)
+        w.string(window?.first ?: "")
         w.int(-1) // affected crew seed
-        w.int(0) // choices
-    }
-
-    /** A text's id in the text files (a text list's first), or "" if it has none. */
-    private fun textId(text: IEventText?): String = when (text) {
-        is EventText -> text.id ?: ""
-        is TextList -> text.items.firstOrNull()?.let { textId(it) } ?: ""
-        else -> ""
+        val choices = window?.second ?: game.eventChoices
+        w.int(choices.size)
+        choices.forEach { w.int(it) }
     }
 
     /**

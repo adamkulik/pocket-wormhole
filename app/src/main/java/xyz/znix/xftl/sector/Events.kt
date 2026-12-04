@@ -600,15 +600,20 @@ class Choice(val text: IEventText, lazyEvent: Lazy<IEvent>, elem: Element, val d
 
 interface IEventText {
     fun resolve(rand: Random): String
+
+    /** The id of the text [resolve] picks with the same [rand], as vanilla saves it. */
+    fun resolveId(rand: Random): String?
 }
 
 class TextList(val name: String, val items: List<IEventText>) : IEventText {
     override fun resolve(rand: Random): String = items.random(rand).resolve(rand)
+    override fun resolveId(rand: Random): String? = items.random(rand).resolveId(rand)
 }
 
 /** [id] is the text's id in the text files, if it has one (vanilla saves name texts by id). */
 class EventText(val localised: String, val id: String? = null) : IEventText {
     override fun resolve(rand: Random): String = localised
+    override fun resolveId(rand: Random): String? = id
 
     // TODO handle the 'planet' and 'back' image names
 }

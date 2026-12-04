@@ -14,7 +14,12 @@ import xyz.znix.xftl.savegame.RefLoader
 import xyz.znix.xftl.savegame.SaveUtil
 import xyz.znix.xftl.sector.Choice
 import xyz.znix.xftl.sector.Event
+import xyz.znix.xftl.sector.EventList
 import xyz.znix.xftl.sector.EventStatus
+import xyz.znix.xftl.sector.EventText
+import xyz.znix.xftl.sector.IEvent
+import xyz.znix.xftl.sector.IEventText
+import xyz.znix.xftl.sector.TextList
 import xyz.znix.xftl.sector.EventSystemUpgrade
 import xyz.znix.xftl.sys.Input
 import xyz.znix.xftl.sys.PlatformSpecific
@@ -90,6 +95,20 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
 
     private val continueEvent = EvaluatedEvent(null, game, null, 0)
 
+    /**
+     * Whether this window shows the current beacon's event, whose state
+     * vanilla saves: the choices taken from its first window ([choicePath],
+     * each an index into its event's choices) and the current window's text.
+     */
+    private var beaconEvent = false
+    private val choicePath = ArrayList<Int>()
+
+    /**
+     * The window a vanilla save was showing when it was imported. Vanilla
+     * already gave its rewards, so they aren't added again.
+     */
+    private var resumedEvent: EvaluatedEvent? = null
+
     constructor(game: InGameState, playerShip: Ship, startingEvent: Event?, seed: Int, close: () -> Unit)
             : this(game, playerShip, close) {
         setupStartingEvent(startingEvent, seed, null)
@@ -108,7 +127,31 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
         setupStartingEvent(startingEvent, seed, firstRunTip)
     }
 
+    /**
+     * The window an imported vanilla save was showing: the beacon's event
+     * [root], followed through [path] to the event showing [textId].
+     * Nothing of the windows before it, nor of this one, happens again.
+     */
+    constructor(game: InGameState, playerShip: Ship, root: Event, path: List<Int>, textId: String, close: () -> Unit)
+            : this(game, playerShip, close) {
+        val (event, choice) = followPath(root, null, path, 0, textId)
+            ?: throw IllegalArgumentException("No window with text '$textId' along $path")
+        // The seed that picks the saved text from its text list.
+        val seedRand = Random(textId.hashCode())
+        val evaluated = generateSequence { seedRand.nextInt() }.take(256)
+            .map { EvaluatedEvent(event, game, choice, it) }
+            .first { it.textId == textId }
+        beaconEvent = true
+        choicePath += path
+        game.eventChoices = path.toList()
+        loadEvent(evaluated, resumed = true)
+    }
+
     private fun setupStartingEvent(startingEvent: Event?, seed: Int, firstRunTip: String?) {
+        if (startingEvent != null && startingEvent === game.currentBeacon.event) {
+            beaconEvent = true
+            game.eventChoices = emptyList()
+        }
 
         // Starting event can be null to get the window open before adding
         // a synthetic event.
@@ -124,8 +167,16 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
         }
     }
 
-    private fun loadEvent(event: EvaluatedEvent) {
+    private fun loadEvent(event: EvaluatedEvent, resumed: Boolean = false) {
         extraText = ""
+
+        // A resumed window's ship, quest and unlock were dealt with before the save.
+        if (resumed) {
+            resumedEvent = event
+            if (event.event.isStore) game.currentBeacon.hasStore = true
+            showEvent(event)
+            return
+        }
 
         game.loadEventShip(event.event)
 
@@ -165,6 +216,10 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
             }
         }
 
+        showEvent(event)
+    }
+
+    private fun showEvent(event: EvaluatedEvent) {
         // Events that have no text are valid, usually they are the result of a choice
         // Eg, to give the player some items and close the menu
         if (event.text == null) {
@@ -894,7 +949,8 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
             return
 
         // Add any resources the currently-visible event dropped.
-        addResources(event)
+        if (event !== resumedEvent)
+            addResources(event)
 
         if (choice.isContinue) {
             currentEvent = null
@@ -902,7 +958,21 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
             return
         }
 
+        if (beaconEvent) {
+            choicePath += event.event.choices.indexOf(choice.choice)
+            game.eventChoices = choicePath.toList()
+        }
         loadEvent(choice)
+    }
+
+    /**
+     * What vanilla saves of this window: the shown text's id and the
+     * choices taken to reach it, or null if it isn't the beacon's event.
+     */
+    fun vanillaWindow(): Pair<String, List<Int>>? {
+        val event = currentEvent ?: return null
+        if (!beaconEvent || syntheticEvents.isNotEmpty()) return null
+        return (event.textId ?: return null) to choicePath.toList()
     }
 
     fun addSyntheticEvent(syntheticEvent: SyntheticEvent) {
@@ -1054,6 +1124,27 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
         }
     }
 
+    private fun followPath(event: Event, choice: Choice?, path: List<Int>, depth: Int, textId: String): Pair<Event, Choice?>? {
+        if (depth == path.size)
+            return if (hasText(event.text, textId)) event to choice else null
+        val next = event.choices.getOrNull(path[depth]) ?: return null
+        for (leaf in leaves(next.event))
+            followPath(leaf, next, path, depth + 1, textId)?.let { return it }
+        return null
+    }
+
+    private fun leaves(event: IEvent): List<Event> = when (event) {
+        is Event -> listOf(event)
+        is EventList -> event.events.flatMap { leaves(it) }
+        else -> listOf(event.resolve())
+    }
+
+    private fun hasText(text: IEventText?, id: String): Boolean = when (text) {
+        is EventText -> text.id == id
+        is TextList -> text.items.any { hasText(it, id) }
+        else -> false
+    }
+
     private fun checkClosed() {
         if (syntheticEvents.isNotEmpty() || currentEvent != null)
             return
@@ -1065,8 +1156,12 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
         currentEvent?.let { event ->
             val currentEventElem = Element("currentEvent")
             saveEEToXML(event, currentEventElem, refs)
+            if (event === resumedEvent)
+                currentEventElem.setAttribute("resumed", "true")
             elem.addContent(currentEventElem)
         }
+        if (beaconEvent)
+            elem.setAttribute("beaconChoices", choicePath.joinToString(","))
 
         for (ev in syntheticEvents) {
             val syntheticElem = Element("syntheticEvent")
@@ -1094,6 +1189,12 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
         val currentEventElem = elem.getChild("currentEvent")
         if (currentEventElem != null) {
             currentEvent = loadEEFromXML(currentEventElem, refs)
+            if (currentEventElem.getAttributeValue("resumed") == "true")
+                resumedEvent = currentEvent
+        }
+        elem.getAttributeValue("beaconChoices")?.let { path ->
+            beaconEvent = true
+            choicePath += path.split(",").filter { it.isNotEmpty() }.map { it.toInt() }
         }
 
         for (syntheticElem in elem.getChildren("syntheticEvent")) {
@@ -1167,6 +1268,9 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
         val event: Event get() = eventInt ?: throw Exception("Continue does not have an event")
         val resources by lazy { event.resolveResources(game, rand) }
         val text: String? = eventInt?.text?.resolve(rand)
+
+        /** The id of [text] in the text files, which vanilla saves. */
+        val textId: String? = eventInt?.text?.resolveId(Random(seed))
 
         /**
          * If this event is being displayed as a choice inside another event,
