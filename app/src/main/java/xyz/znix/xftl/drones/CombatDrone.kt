@@ -133,6 +133,11 @@ open class CombatDrone(type: DroneBlueprint) : AbstractExternalDrone(type, true)
         flightController.paused = true
     }
 
+    internal fun resumeFlight(position: ConstFPoint, waypoint: IPoint) {
+        fireTimer = 0f
+        flightController.resumeFlight(position, waypoint)
+    }
+
     internal fun resumeBeam(position: ConstFPoint, waypoint: IPoint? = null) {
         fireTimer = 0f
         flightController.holdPosition(position, waypoint)
