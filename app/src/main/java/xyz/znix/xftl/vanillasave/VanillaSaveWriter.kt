@@ -3,6 +3,7 @@ package xyz.znix.xftl.vanillasave
 import xyz.znix.xftl.Ship
 import xyz.znix.xftl.crew.LivingCrew
 import xyz.znix.xftl.crew.Skill
+import xyz.znix.xftl.drones.CombatDrone
 import xyz.znix.xftl.AbstractSystem
 import xyz.znix.xftl.game.Difficulty
 import xyz.znix.xftl.game.FlagshipBoss
@@ -16,6 +17,7 @@ import xyz.znix.xftl.sector.IEventText
 import xyz.znix.xftl.sector.EventText
 import xyz.znix.xftl.layout.Door
 import xyz.znix.xftl.math.Direction
+import xyz.znix.xftl.math.ConstPoint
 import xyz.znix.xftl.systems.Artillery
 import xyz.znix.xftl.systems.BackupBattery
 import xyz.znix.xftl.systems.Cloaking
@@ -492,20 +494,20 @@ object VanillaSaveWriter {
             w.bool(weapon.isPowered)
         }
 
-        // Drones: slot entries (in-flight external drones are transient and
-        // dropped, like projectiles).
+        // Drones: slot entries. External drones have no body inside a room.
         val dronesSystem = ship.systems.firstOrNull { it is Drones } as Drones?
         val slotDrones = dronesSystem?.drones?.filterNotNull() ?: emptyList()
         w.int(slotDrones.size)
         for (info in slotDrones) {
+            val external = info.type.type == DroneBlueprint.DroneType.COMBAT ||
+                info.type.type == DroneBlueprint.DroneType.DEFENSE || info.type.type == DroneBlueprint.DroneType.SHIELD ||
+                info.type.type == DroneBlueprint.DroneType.SHIP_REPAIR
+            val bodyCoordinate = if (external) -1 else 0
             w.string(info.type.name)
-            w.bool(info.instance != null)
-            w.bool(true) // player_controlled
-            w.int(0) // body_x
-            w.int(0) // body_y
-            w.int(0) // body_room_id
-            w.int(0) // body_room_square
-            w.int(20) // health
+            w.bool(if (external) info.instance?.isPowered == true else info.instance != null)
+            w.bool(ship == game.player) // Player-controlled.
+            repeat(4) { w.int(bodyCoordinate) } // Body x, y, room and square.
+            w.int(if (external) 1 else 20)
         }
 
         // Augments
@@ -523,15 +525,22 @@ object VanillaSaveWriter {
      * vanilla's loader against the ship section above.
      */
     private fun writeExtendedShipInfo(w: VanillaSaveByteWriter, game: InGameState, ship: Ship) {
-        // Drones: (deployed, armed) per slot drone plus a pod for types with a
-        // flying body. Where a drone is in its flight isn't kept: vanilla
-        // launches one that's armed but not deployed as it loads the save.
+        val ships = listOfNotNull(game.player, game.enemy)
+        val owner = ships.indexOf(ship)
+        // Drones: deployed and armed flags, followed by the flight pod for
+        // space drones. Active beam drones keep the pod that emitted the beam.
         val dronesSystem = ship.systems.firstOrNull { it is Drones } as Drones?
         val slotDrones = dronesSystem?.drones?.filterNotNull() ?: emptyList()
         for (info in slotDrones) {
-            w.bool(false)
+            val drone = info.instance as? CombatDrone
+            val beam = drone?.let { VanillaBeams.activeDrone(it, ships) }
+            w.bool(beam != null)
             w.bool(info.instance?.isPowered == true)
-            writeDronePod(w, info.type.type)
+            if (beam != null && drone != null) {
+                writeBeamDronePod(w, drone, ships.indexOf(drone.targetShip))
+            } else {
+                writeDronePod(w, info.type.type)
+            }
         }
 
         // Hacking: target + timing fields + a hacking pod.
@@ -573,22 +582,26 @@ object VanillaSaveWriter {
         val weaponsSystem = ship.systems.firstOrNull { it is Weapons }
         if (weaponsSystem != null && weaponsSystem.energyLevels > 0) {
             w.int(weapons.size)
-            for (weapon in weapons) {
+            for ((slot, weapon) in weapons.withIndex()) {
                 val goal = (weapon.type.chargeTime * 1000).toInt()
-                writeWeaponModule(w, goal, (weapon.chargeProgress * goal).toInt())
+                VanillaWeaponQueues.write(w, ships, weapon, goal, (weapon.chargeProgress * goal).toInt(),
+                    10000 + owner * 10000 + slot * 1000)
             }
         }
 
         // Artillery: one module per artillery level; the gun's blueprint id
         // sits on the artillery hardpoint's spec (same lookup Artillery uses).
-        for (artillery in ship.artillery) {
+        for ((slot, artillery) in ship.artillery.withIndex()) {
             if (artillery.energyLevels <= 0) continue
             val bpId = artillery.configuration.spec.weapon
             val chargeTime = if (bpId != null)
                 (game.blueprintManager[bpId] as? AbstractWeaponBlueprint)?.chargeTime ?: 10f
             else 10f
             val goal = (chargeTime * 1000).toInt()
-            writeWeaponModule(w, goal, (artillery.chargeProgress * goal).toInt().coerceIn(0, goal))
+            val mount = artillery.beamMountPosition
+            VanillaWeaponQueues.write(w, ships, artillery.transferWeapon, goal,
+                (artillery.chargeProgress * goal).toInt().coerceIn(0, goal),
+                30000 + owner * 10000 + slot * 1000, ConstPoint(mount.x, mount.y))
         }
 
         // Standalone (system-less) drones: none.
@@ -655,35 +668,23 @@ object VanillaSaveWriter {
         }
     }
 
-    /**
-     * A weapon module: per-gun charge/targeting state. The defaults match
-     * the template's fresh-loadout modules (the only bytes of this structure
-     * vanilla has ever been proven to accept from us), but for the charge.
-     */
-    private fun writeWeaponModule(w: VanillaSaveByteWriter, coolGoalMs: Int, coolMs: Int = 0) {
-        w.int(coolMs)
-        w.int(coolGoalMs)
-        w.int(0) // subcool
-        w.int(0) // subgoal
-        w.int(0) // boost
-        w.int(0) // charge
-        w.int(0) // targets count
-        w.int(0) // prev targets count
-        w.bool(false) // autofire
-        w.bool(false) // fire_ready
-        w.int(-1) // target_id
-        // anim: (bool, bool, 5 ints)
-        w.bool(true); w.bool(false)
-        w.int(0); w.int(0); w.int(1000); w.int(0); w.int(0)
-        w.int(0) // protract
-        w.bool(false) // firing
-        w.bool(false) // phi
-        w.int(-1) // anim_charge
-        // charge_anim
+    private fun writeBeamDronePod(w: VanillaSaveByteWriter, drone: CombatDrone, space: Int) {
+        val pos = drone.flightController.position
+        val x = (pos.xf * 1000).roundToInt()
+        val y = (pos.yf * 1000).roundToInt()
+        w.int(0); w.int(space); w.int(space)
+        repeat(2) { w.int(x); w.int(y) } // Current and previous position.
+        val waypoint = drone.flightController.waypoint
+        w.int(waypoint.x * 1000); w.int(waypoint.y * 1000)
+        repeat(6) { w.int(0) }
+        w.int(0); w.int(500); w.int(0) // Buildup, stationary time, cooldown.
+        val angle = (Math.toDegrees(drone.flightController.rotation.toDouble()) * 1000).roundToInt()
+        w.int(angle); w.int(angle)
+        w.int(0); w.int(-1) // Exhaust and remaining attack cycles.
+        repeat(7) { w.int(0) }
         w.bool(false); w.bool(false)
-        w.int(0); w.int(0); w.int(1000); w.int(-1000); w.int(-1000)
-        w.int(-1) // last_proj
-        w.int(0) // pending projectiles
+        w.int(0); w.int(0); w.int(1000); w.int(0); w.int(0)
+        w.int(x); w.int(y); w.int(0); w.int(angle); w.int(0)
     }
 
     /** A crewmember; with [cloneRoom], one waiting there to be cloned ([deathOrder]th). */

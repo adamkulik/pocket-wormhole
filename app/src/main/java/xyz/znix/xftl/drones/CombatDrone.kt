@@ -3,6 +3,8 @@ package xyz.znix.xftl.drones
 import org.jdom2.Element
 import xyz.znix.xftl.Ship
 import xyz.znix.xftl.layout.Room
+import xyz.znix.xftl.math.ConstFPoint
+import xyz.znix.xftl.math.IPoint
 import xyz.znix.xftl.rendering.Graphics
 import xyz.znix.xftl.rendering.Image
 import xyz.znix.xftl.savegame.ObjectRefs
@@ -21,6 +23,7 @@ open class CombatDrone(type: DroneBlueprint) : AbstractExternalDrone(type, true)
     private lateinit var chargedImage: Image
 
     private lateinit var weapon: AbstractWeaponInstance
+    internal val beamWeapon get() = weapon as? BeamBlueprint.BeamInstance
 
     private var fireTimer: Float = 0f
 
@@ -128,6 +131,11 @@ open class CombatDrone(type: DroneBlueprint) : AbstractExternalDrone(type, true)
     private fun onReachedDestination() {
         fireTimer = 0.5f
         flightController.paused = true
+    }
+
+    internal fun resumeBeam(position: ConstFPoint, waypoint: IPoint? = null) {
+        fireTimer = 0f
+        flightController.holdPosition(position, waypoint)
     }
 
     /**

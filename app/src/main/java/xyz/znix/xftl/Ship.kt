@@ -174,6 +174,7 @@ class Ship(
     val projectiles: MutableList<IProjectile> = ArrayList()
 
     val inboundBeams: MutableList<BeamBlueprint.BeamInstance> = ArrayList()
+    internal val detachedBeams = ArrayList<BeamBlueprint.BeamInstance>()
     val animations: MutableList<FloatingAnimation> = ArrayList()
 
     // Cosmetic laser bolts fired between fighting crewmembers.
@@ -1147,6 +1148,11 @@ class Ship(
     }
 
     private fun updateExterior(dt: Float) {
+        detachedBeams.removeAll { beam ->
+            beam.update(dt, 0f, false)
+            !beam.isFiring
+        }
+
         // Walk backwards, since projectiles may remove themselves
         for (i in projectiles.size - 1 downTo 0) {
             projectiles[i].update(dt, this)
@@ -1551,6 +1557,8 @@ class Ship(
 
         // Remove all incoming and outgoing projectiles
         projectiles.clear()
+        detachedBeams.forEach { it.onJump() }
+        detachedBeams.clear()
 
         // Clear the power-surge drones (they belong to the fight we're
         // leaving, not the one we're arriving at).
@@ -2349,6 +2357,14 @@ class Ship(
             projectile.saveToXML(projectileElem, refs)
             projectilesElem.addContent(projectileElem)
         }
+        for (beam in detachedBeams) {
+            if (!beam.isFiring || !refs.contains(beam.ship)) continue
+            val beamElem = Element("detachedBeam")
+            SaveUtil.addAttrRef(beamElem, "owner", refs, beam.ship)
+            SaveUtil.addAttr(beamElem, "type", beam.type.name)
+            beam.saveToXML(beamElem, refs)
+            projectilesElem.addContent(beamElem)
+        }
         elem.addContent(projectilesElem)
     }
 
@@ -2484,6 +2500,15 @@ class Ship(
         for (projectileElem in rootElem.getChild("projectiles").getChildren("projectile")) {
             val serialisationType = SaveUtil.getAttr(projectileElem, "loadType")
             IProjectile.loadFromXML(sys, projectileElem, refs, serialisationType) { projectiles += it }
+        }
+        for (beamElem in rootElem.getChild("projectiles").getChildren("detachedBeam")) {
+            val type = sys.blueprintManager[SaveUtil.getAttr(beamElem, "type")] as BeamBlueprint
+            val ownerRef = SaveUtil.getAttr(beamElem, "owner")
+            refs.asyncResolve(Ship::class.java, ownerRef) { owner ->
+                val beam = type.BeamInstance(requireNotNull(owner))
+                beam.loadFromXML(beamElem, refs)
+                detachedBeams += beam
+            }
         }
 
         updateCrewReservedSlots()

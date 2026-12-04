@@ -24,6 +24,7 @@ class FlakBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
 
     private val projectileSpecs: List<ProjectileSpec>
     val projectileCount: Int
+    internal val roundSize: Int get() = projectileSpecs.sumOf { it.count }
 
     init {
         projectileSpecs = ArrayList()
@@ -65,20 +66,8 @@ class FlakBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
 
         // TODO implement firing from drones, as some mods do this (notably IIRC Multiverse)
 
-        override fun fireFrameHit() {
-            for (spec in projectileSpecs) {
-                for (i in 0 until spec.count) {
-                    val projectile = FlakProjectile(waitingToFireAt!!, spec)
-
-                    // For the swarm missile this function will be called multiple
-                    // times, so we can't pick our own angle in this function.
-                    projectile.entryAngle = entryAngle
-
-                    launchProjectile(projectile)
-                }
-            }
-
-            type.launchSounds?.get()?.play()
+        override fun makeProjectiles(target: Room): List<AbstractWeaponProjectile> = projectileSpecs.flatMap { spec ->
+            List(spec.count) { FlakProjectile(target, spec).also { it.entryAngle = entryAngle } }
         }
 
         override fun fireFromArtillery(possibleTargets: List<Room>, origin: IPoint) {

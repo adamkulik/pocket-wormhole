@@ -1,6 +1,7 @@
 package xyz.znix.xftl.vanillasave
 
 import xyz.znix.xftl.Ship
+import xyz.znix.xftl.augments.AugmentBlueprint
 import xyz.znix.xftl.environment.AsteroidProjectile
 import xyz.znix.xftl.math.ConstFPoint
 import xyz.znix.xftl.math.ConstPoint
@@ -33,7 +34,8 @@ internal object VanillaProjectiles {
         val asb: VanillaHazards.AsbFlight? = null,
     )
 
-    data class BombState(val missed: Boolean, val fuseTicks: Int, val superShield: Boolean, val fadeRemaining: Float)
+    data class BombState(val missed: Boolean, val fuseTicks: Int, val superShield: Boolean, val fadeRemaining: Float,
+                         val arrived: Boolean)
 
     data class ShotDamage(
         val hull: Int, val piercing: Int, val fire: Int, val breach: Int,
@@ -51,7 +53,7 @@ internal object VanillaProjectiles {
                     type.ionDamage > 0 && ion >= type.ionDamage)
     }
 
-    fun read(r: VanillaSaveReader): List<Shot> = buildList {
+    fun read(r: VanillaSaveReader, queued: Boolean = false): List<Shot> = buildList {
         val count = r.int()
         require(count in 0..r.remaining / 4) { "Bad projectile count $count" }
         repeat(count) {
@@ -99,9 +101,9 @@ internal object VanillaProjectiles {
                     val superShield = r.bool()
                     r.bool() // Zoltan shield bypass, already resolved at arrival.
                     val arrived = r.bool()
-                    if (arrived && fuse > 0) {
+                    if (arrived && fuse > 0 || queued && !arrived) {
                         val fade = if (flightPlaying) (flightProgress / SCALE).coerceIn(0f, 1f) else 0f
-                        bomb = BombState(bombMissed, fuse, superShield, fade)
+                        bomb = BombState(bombMissed, fuse, superShield, fade, arrived)
                     }
                 }
                 VanillaBeams.TYPE -> beam = VanillaBeams.read(r)
@@ -147,7 +149,8 @@ internal object VanillaProjectiles {
             }
             val owner = ships.getOrNull(shot.owner) ?: continue
             if (shot.beam != null) {
-                VanillaBeams.restore(shot, owner, target)
+                val savedOwner = (if (owner == player) data.ship else data.nearbyShip) ?: continue
+                VanillaBeams.restore(shot, owner, target, savedOwner)
                 continue
             }
             if (shot.bomb == null && (target == owner || shot.position.xf !in -800f..800f || shot.position.yf !in -800f..800f)) continue
@@ -232,7 +235,7 @@ internal object VanillaProjectiles {
         beams.forEachIndexed { index, beam -> VanillaBeams.write(w, ships, beam, shots.size + index + 100) }
     }
 
-    private fun writeShot(
+    fun writeShot(
         w: VanillaSaveByteWriter, ships: List<Ship>, space: Ship, shot: AbstractWeaponProjectile, id: Int,
     ) {
         val kind = if (shot is MissileBlueprint.MissileProjectile) MISSILE else LASER
@@ -292,14 +295,16 @@ internal object VanillaProjectiles {
         w.int(damage.stunChance / 10); w.int(damage.stunDuration)
     }
 
-    private fun writeBomb(w: VanillaSaveByteWriter, ships: List<Ship>, bomb: BombBlueprint.FiredBomb, id: Int) {
+    fun writeBomb(w: VanillaSaveByteWriter, ships: List<Ship>, bomb: BombBlueprint.FiredBomb, id: Int,
+                  origin: ConstPoint? = null) {
         val owner = ships.indexOf(bomb.owner)
         val destination = ships.indexOf(bomb.target.ship)
         val goal = bomb.target.pixelCentre
+        val space = if (origin != null) owner else destination
         w.int(BOMB)
         repeat(2) {
-            w.int((bomb.position.xf * SCALE).roundToInt())
-            w.int((bomb.position.yf * SCALE).roundToInt())
+            w.int(origin?.x?.times(1000) ?: (bomb.position.xf * SCALE).roundToInt())
+            w.int(origin?.y?.times(1000) ?: (bomb.position.yf * SCALE).roundToInt())
         }
         w.int(0) // Speed.
         w.int(goal.x * 1000); w.int(goal.y * 1000)
@@ -307,7 +312,7 @@ internal object VanillaProjectiles {
         w.int(owner); w.int(id)
         writeDamage(w, Damage(bomb.type), bomb.type.shieldPiercing, owner, -1)
         w.int(2000) // Lifetime in ticks.
-        w.int(destination); w.int(destination); w.int(destination)
+        w.int(destination); w.int(space); w.int(destination)
         w.bool(false) // Dead.
         w.string(bomb.type.explosion.orEmpty()); w.string(bomb.type.projectile.orEmpty())
         w.bool(false); w.bool(false)
@@ -321,10 +326,10 @@ internal object VanillaProjectiles {
         w.int(-1); w.bool(false); w.bool(false)
         w.int(5); w.bool(false) // Collision type, target indicator.
         w.bool(bomb.missed)
-        w.int((bomb.fuseRemaining!! * SCALE).roundToInt().coerceAtLeast(1))
+        w.int(bomb.fuseRemaining?.let { (it * SCALE).roundToInt().coerceAtLeast(1) } ?: 400)
         w.bool(bomb.hitSuperShield)
-        w.bool(false) // Bypass, resolved when it arrived.
-        w.bool(true) // Arrived.
+        w.bool(origin != null && bomb.owner?.hasAugment(AugmentBlueprint.ZOLTAN_BYPASS) == true)
+        w.bool(origin == null) // Arrived.
     }
 
     private fun angleUnits(radians: Float): Int = (Math.toDegrees(radians.toDouble()) * 1000).roundToInt()

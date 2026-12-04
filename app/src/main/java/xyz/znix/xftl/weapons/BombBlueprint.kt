@@ -36,6 +36,19 @@ class BombBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
         override val isFiring: Boolean get() = target != null
         override val canTargetOwnShip: Boolean get() = true
 
+        private val releaseTime: Float get() = Animations.BOMB_FIRE_TIME *
+            (animation.fireFrame - animation.chargedFrame).coerceAtLeast(0) /
+            (animation.length - animation.chargedFrame).coerceAtLeast(1)
+
+        internal fun pendingBomb(): Pair<Room, Float>? = target?.takeUnless { hasFired }
+            ?.let { it to (releaseTime - firingAnimationTimer).coerceAtLeast(0f) }
+
+        internal fun resumeBomb(room: Room, seconds: Float) {
+            target = room
+            firingAnimationTimer = releaseTime - maxOf(seconds, 0.001f)
+            hasFired = false
+        }
+
         private val fireAnimationFrame: Int
             get() {
                 require(target != null)
@@ -66,7 +79,7 @@ class BombBlueprint(xml: Element) : AbstractWeaponBlueprint(xml) {
 
             firingAnimationTimer += dt
 
-            if (!hasFired && fireAnimationFrame >= animation.fireFrame) {
+            if (!hasFired && firingAnimationTimer >= releaseTime) {
                 doBombFire(target)
                 hasFired = true
             }

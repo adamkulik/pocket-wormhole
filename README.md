@@ -269,10 +269,11 @@ What carries over, in both directions:
 - A ship that's still at the beacon, friendly ships too
 - The weapons' charge, crew waiting in the clonebay and drones that are on
   (they launch again without using a part)
-- Lasers, ion shots, missiles and flak already in flight, including flak
-  decoys and impact points. Active weapon and artillery beams resume their
-  sweep, and teleported bombs keep their remaining fuse and target. Hacking
-  probes transfer in flight or attached with their pulse.
+- Lasers, ion shots, missiles and flak in flight, including flak decoys and
+  impact points. Weapon and artillery salvos retain rounds still waiting to
+  fire, including bombs before teleportation. Teleported bombs retain their
+  target and remaining fuse. Active weapon, artillery and drone beams resume
+  their sweep. Hacking probes transfer in flight or attached with their pulse.
 - Asteroids and damaging Anti-Ship Battery shots already in flight keep
   their position and destination.
 - Crew on the other ship: your boarders and the enemy's, where they stand
@@ -286,9 +287,9 @@ What carries over, in both directions:
 >   can't be loaded it says so and you stay in the current run.
 > - **Install the same mods on both sides.** A save made with a mod you don't
 >   have (or the other way round) may not load.
-> - **Combat transfer limits.** Decorative Anti-Ship Battery shots and
->   queued weapon shots are omitted, including bombs still in the launcher.
->   Drones start their flight again, and their active beam sweeps end.
+> - **Combat transfer limits.** Decorative Anti-Ship Battery shots are
+>   omitted. Deployed drones outside an active beam sweep restart their
+>   flight on transfer.
 > - **An open event doesn't carry over with its choices.** FTL shows the
 >   event's text again when it loads the save.
 > - **Exports from Pocket Wormhole v0.2.4 or older are broken** and will

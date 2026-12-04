@@ -110,6 +110,7 @@ class VanillaSaveData {
 
         /** Each weapon's charge, in ticks, from the save's extended ship info (if it could be read). */
         val weaponCharge = ArrayList<Int>()
+        internal val weaponModules = ArrayList<VanillaWeaponQueues.Module>()
         var hacking: VanillaSaveData.HackingState? = null
 
         /** Mind control: ticks since it took hold and how long it lasts (0, 0 when idle). */
@@ -171,6 +172,7 @@ class VanillaSaveData {
         var hacked: Boolean = false
         /** The fraction of an artillery gun's cooldown elapsed, when available. */
         var artilleryCharge: Float? = null
+        internal var artilleryModule: VanillaWeaponQueues.Module? = null
         // Vanilla's temporary capacity modifiers: cap, loss, divisor.
         // Real saves carry (1000, 0, 1) on every system.
         var tempCapacityCap: Int = 0
@@ -204,7 +206,10 @@ class VanillaSaveData {
         var name: String = ""
         var armed: Boolean = false
         var health: Int = 20
+        internal var combatPod: CombatPod? = null
     }
+
+    internal data class CombatPod(val space: Int, val position: ConstFPoint, val waypoint: ConstFPoint?)
 
     class VanillaBeacon {
         var visitCount: Int = 0
@@ -448,8 +453,11 @@ object VanillaSaveParser {
         r: VanillaSaveReader, ship: VanillaSaveData.ShipData, droneTypeOf: (String) -> DroneBlueprint.DroneType?
     ): Boolean {
         for (drone in ship.drones) {
-            r.bool(); r.bool() // deployed, armed
-            skipDronePod(r, droneTypeOf(drone.name) ?: return false)
+            trace?.invoke(r.pos, "dronePod:${drone.name}")
+            val deployed = r.bool()
+            val armed = r.bool()
+            drone.combatPod = readDronePod(r, droneTypeOf(drone.name) ?: return false)
+                ?.takeIf { deployed && armed }
         }
         if ((ship.systems["hacking"]?.capacity ?: 0) > 0) {
             trace?.invoke(r.pos, "hackingState")
@@ -471,13 +479,14 @@ object VanillaSaveParser {
         if ((ship.systems["weapons"]?.capacity ?: 0) > 0) {
             val count = r.int()
             check(count == ship.weapons.size) { "weapon modules" }
-            val charges = ArrayList<Int>()
-            repeat(count) { charges += readWeaponModule(r).ticks }
+            val modules = List(count) { VanillaWeaponQueues.read(r) }
+            ship.weaponModules.addAll(modules)
             ship.weaponCharge.clear()
-            ship.weaponCharge += charges
+            ship.weaponCharge += modules.map { it.ticks }
         }
         for (artillery in ship.artillery) {
-            val charge = readWeaponModule(r)
+            val charge = VanillaWeaponQueues.read(r)
+            artillery.artilleryModule = charge
             if (charge.goal > 0) {
                 artillery.artilleryCharge = (charge.ticks.toFloat() / charge.goal).coerceIn(0f, 1f)
             }
@@ -504,35 +513,24 @@ object VanillaSaveParser {
         state.probeLanded = visible && !dying && !state.isFlying
     }
 
-    private data class WeaponCharge(val ticks: Int, val goal: Int)
-
-    /** A weapon's state; returns its main cooldown in ticks. */
-    private fun readWeaponModule(r: VanillaSaveReader): WeaponCharge {
-        val charge = WeaponCharge(r.int(), r.int())
-        repeat(4) { r.int() } // subcooldown and its goal, boost, charge
-        repeat(r.int() * 2) { r.int() } // current targets
-        repeat(r.int() * 2) { r.int() } // previous targets
-        r.bool(); r.bool(); r.int() // autofire, fire when ready, target
-        repeat(7) { r.int() } // weapon animation
-        r.int(); r.bool(); r.bool() // protract ticks, firing, unknown
-        r.int(); repeat(7) { r.int() } // anim charge, charge animation
-        r.int() // last projectile id
-        VanillaProjectiles.read(r) // Pending rounds still belong to the weapon, not the battlefield.
-        return charge
-    }
-
     /** A drone's flight state (see VanillaSaveWriter.writeDronePod). */
-    private fun skipDronePod(r: VanillaSaveReader, type: DroneBlueprint.DroneType) {
+    private fun readDronePod(r: VanillaSaveReader, type: DroneBlueprint.DroneType): VanillaSaveData.CombatPod? {
         fun skipAnim() {
             r.bool(); r.bool()
             repeat(5) { r.int() }
         }
 
         when (type) {
-            DroneBlueprint.DroneType.REPAIR, DroneBlueprint.DroneType.BATTLE -> return
+            DroneBlueprint.DroneType.REPAIR, DroneBlueprint.DroneType.BATTLE -> return null
             else -> {}
         }
-        repeat(29) { r.int() }
+        val mourning = r.int()
+        val space = r.int()
+        r.int() // Destination space.
+        val position = ConstFPoint(r.int() / 1000f, r.int() / 1000f)
+        r.int(); r.int() // Previous position.
+        val waypoint = ConstFPoint(r.int() / 1000f, r.int() / 1000f)
+        repeat(20) { r.int() }
         skipAnim()
         when (type) {
             DroneBlueprint.DroneType.BOARDER -> repeat(9) { r.int() }
@@ -543,6 +541,11 @@ object VanillaSaveParser {
             DroneBlueprint.DroneType.COMBAT, DroneBlueprint.DroneType.SHIP_REPAIR -> repeat(5) { r.int() }
             DroneBlueprint.DroneType.SHIELD -> r.int()
             else -> {}
+        }
+        return VanillaSaveData.CombatPod(space, position,
+            waypoint.takeIf { it.xf in -800f..800f && it.yf in -800f..800f }).takeIf {
+            type == DroneBlueprint.DroneType.COMBAT && mourning == 0 && space in 0..1 &&
+                position.xf in -800f..800f && position.yf in -800f..800f
         }
     }
 
