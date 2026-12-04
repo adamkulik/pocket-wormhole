@@ -587,6 +587,15 @@ class EnemyShipSpec(elem: Element, bp: BlueprintManager, ev: EventManager) {
     val deadCrew: IEvent? by loadEvent(elem, ev, name, "deadCrew")
     val gotaway: IEvent? by loadEvent(elem, ev, name, "gotaway")
 
+    /**
+     * The named events the ship's outcomes load (surrender, escape, destroyed,
+     * deadCrew, gotaway), by tag. Vanilla saves name such an event as is; an
+     * inline one gets a name made from a counter over every event it loaded.
+     */
+    val eventLoads: Map<String, String> = listOf("surrender", "escape", "destroyed", "deadCrew", "gotaway")
+        .mapNotNull { tag -> elem.getChild(tag)?.getAttributeValue("load")?.let { tag to it } }
+        .toMap()
+
     // Two ships (TUTORIAL_PIRATE and IMPOSSIBLE_PIRATE) have 'blueprint' attributes instead. While it's
     // unlikely we'll care about them for a long time (if ever), it's nice to load all the ships without
     // having to carry around a list of exceptions.

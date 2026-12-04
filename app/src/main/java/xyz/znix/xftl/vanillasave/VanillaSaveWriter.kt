@@ -236,7 +236,7 @@ object VanillaSaveWriter {
     private fun shipDisplayText(player: Ship) = player.type.shipTitle
 
     /**
-     * unknown_mu and the encounter: the ship event's seed, the surrender,
+     * Whether there is an event ship (mu) and the encounter: the ship event's seed, the surrender,
      * escape, destroyed, dead crew, got away and last event ids, whether
      * the event is done with (unknown_alpha), the open window's text and the
      * affected crew seed, and the choices taken in the beacon's event.
@@ -248,13 +248,19 @@ object VanillaSaveWriter {
      */
     private fun writeEncounter(w: VanillaSaveByteWriter, game: InGameState, nearby: Ship?) {
         val window = game.shipUI?.vanillaEventWindow
-        w.int(0) // unknown_mu
+        // Whether the beacon has an event ship (vanilla writes 1 for a ship
+        // at the beacon, hostile or not)
+        w.int(if (nearby != null) 1 else 0)
         w.int(nearby?.generationSeed ?: 0)
-        w.string(VanillaSaveFormat.DEFAULT_SURRENDER_EVENT)
-        w.string(VanillaSaveFormat.DEFAULT_ESCAPE_EVENT)
-        w.string(VanillaSaveFormat.DEFAULT_DESTROYED_EVENT)
-        w.string(VanillaSaveFormat.DEFAULT_DEAD_CREW_EVENT)
-        w.string("") // got away
+        // The ship's outcome events: the named ones its blueprint loads. An
+        // inline one has a name vanilla makes up from a load-order counter
+        // ("PIRATE_SLAVER surrender  1219"), so it keeps the default.
+        val loads = nearby?.spec?.eventLoads ?: emptyMap()
+        w.string(loads["surrender"] ?: VanillaSaveFormat.DEFAULT_SURRENDER_EVENT)
+        w.string(loads["escape"] ?: VanillaSaveFormat.DEFAULT_ESCAPE_EVENT)
+        w.string(loads["destroyed"] ?: VanillaSaveFormat.DEFAULT_DESTROYED_EVENT)
+        w.string(loads["deadCrew"] ?: VanillaSaveFormat.DEFAULT_DEAD_CREW_EVENT)
+        w.string(loads["gotaway"] ?: "") // got away
         w.string("") // last event
         w.bool(window == null)
         w.string(window?.first ?: "")
