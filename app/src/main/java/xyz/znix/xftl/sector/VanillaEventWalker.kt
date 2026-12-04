@@ -48,6 +48,16 @@ class VanillaEventWalker(df: Datafile, private val ae: Boolean) {
     private val crewNames = ArrayList<String>()
     val usedNames = ArrayList<String>()
 
+    /**
+     * The names vanilla gives each ship's outcome events (surrender, escape,
+     * deadCrew, destroyed, gotaway), by ship and tag, as its saves have them:
+     * a loaded event's own name, an inline one "PIRATE_SLAVER surrender  1219".
+     */
+    val shipEventNames = HashMap<String, Map<String, String>>()
+
+    /** Vanilla's counter for naming events that have no name of their own. */
+    private var unnamedEvents = 0
+
     /** Each draw with what it was for, when set (for comparing with vanilla). */
     var trace: ((String) -> Unit)? = null
 
@@ -56,6 +66,7 @@ class VanillaEventWalker(df: Datafile, private val ae: Boolean) {
             if (!ae && name.startsWith("dlc")) continue
             val file = df.getOrNull("data/$name.xml") ?: continue
             for (elem in df.parseXML(file).rootElement.children) {
+                countUnnamed(elem)
                 val n = elem.getAttributeValue("name") ?: continue
                 when (elem.name) {
                     "event" -> events[n] = elem
@@ -106,6 +117,51 @@ class VanillaEventWalker(df: Datafile, private val ae: Boolean) {
             }
         }
         setSector(null)
+    }
+
+    /**
+     * Counts the unnamed events of one top-level element of an event file
+     * like vanilla's loader: the element itself when it has no name, each
+     * event without a name or load (an inline one, its choices' events,
+     * a ship's outcomes), and each ship in an event without a name or load.
+     * Also notes the names of a named ship's outcome events.
+     */
+    private fun countUnnamed(top: Element) {
+        if (top.getAttributeValue("name") == null) unnamedEvents++
+        when (top.name) {
+            "event" -> countEvent(top)
+            "eventList" -> top.getChildren("event").forEach { countEvent(it) }
+            "ship" -> countShip(top)
+        }
+    }
+
+    private fun countEvent(elem: Element) {
+        if (elem.getAttributeValue("load") != null) return
+        if (elem.getAttributeValue("name") == null) unnamedEvents++
+        for (child in elem.children) {
+            when (child.name) {
+                "choice" -> child.getChildren("event").forEach { countEvent(it) }
+                "ship" -> countShip(child)
+            }
+        }
+    }
+
+    private fun countShip(ship: Element) {
+        val name = ship.getAttributeValue("name")
+        if (ship.getAttributeValue("load") == null && name == null) unnamedEvents++
+        val names = HashMap<String, String>()
+        for ((tag, label) in SHIP_OUTCOMES) {
+            val outcome = ship.getChild(tag) ?: continue
+            val load = outcome.getAttributeValue("load")
+            if (load != null) {
+                names[tag] = load
+            } else {
+                // The outcome's own number comes before its choices' events
+                names[tag] = "$name $label  ${unnamedEvents + 1}"
+                countEvent(outcome)
+            }
+        }
+        if (name != null) shipEventNames[name] = names
     }
 
     /**
@@ -429,6 +485,11 @@ class VanillaEventWalker(df: Datafile, private val ae: Boolean) {
             "events", "dlcEvents", "dlcEvents_anaerobic", "newEvents", "events_rebel", "events_mantis",
             "events_engi", "events_pirate", "events_fuel", "events_nebula", "events_ships", "events_imageList",
             "events_crystal", "events_boss", "events_zoltan", "events_slug", "events_rock", "dlcEventsOverwrite"
+        )
+        /** A ship's outcome events, in the order vanilla loads them, with the label in their names. */
+        private val SHIP_OUTCOMES = listOf(
+            "surrender" to "surrender", "escape" to "escape", "deadCrew" to "dead crew",
+            "destroyed" to "destroyed", "gotaway" to "got away"
         )
         val BLUEPRINT_FILES = listOf("blueprints", "dlcBlueprints", "dlcBlueprintsOverwrite")
         private val RESOURCES = listOf("fuel", "missiles", "droneparts")

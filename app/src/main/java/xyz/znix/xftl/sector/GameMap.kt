@@ -30,6 +30,9 @@ class GameMap private constructor(df: Datafile, private val eventManager: EventM
     private val vanillaEvents by lazy { VanillaEventWalker(df, enableAE) }
     private val aeEnabled = enableAE
 
+    /** The names vanilla saves give a ship's outcome events, by tag (see [VanillaEventWalker.shipEventNames]). */
+    fun vanillaShipEventNames(ship: String): Map<String, String>? = vanillaEvents.shipEventNames[ship]
+
     /**
      * The first sector's layout seed, when the tree was generated from a seed:
      * vanilla takes it from the same random stream, right after the tree.

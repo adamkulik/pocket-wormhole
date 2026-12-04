@@ -252,10 +252,9 @@ object VanillaSaveWriter {
         // at the beacon, hostile or not)
         w.int(if (nearby != null) 1 else 0)
         w.int(nearby?.generationSeed ?: 0)
-        // The ship's outcome events: the named ones its blueprint loads. An
-        // inline one has a name vanilla makes up from a load-order counter
-        // ("PIRATE_SLAVER surrender  1219"), so it keeps the default.
-        val loads = nearby?.spec?.eventLoads ?: emptyMap()
+        // The ship's outcome events, named as vanilla names them: the event a
+        // tag loads, or "PIRATE_SLAVER surrender  1219" for an inline one
+        val loads = nearby?.spec?.name?.let { game.gameMap.vanillaShipEventNames(it) } ?: emptyMap()
         w.string(loads["surrender"] ?: VanillaSaveFormat.DEFAULT_SURRENDER_EVENT)
         w.string(loads["escape"] ?: VanillaSaveFormat.DEFAULT_ESCAPE_EVENT)
         w.string(loads["destroyed"] ?: VanillaSaveFormat.DEFAULT_DESTROYED_EVENT)
