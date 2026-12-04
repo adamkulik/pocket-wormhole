@@ -584,6 +584,31 @@ class CombatFlightController(drone: AbstractExternalDrone) : DroneFlightControll
         paused = true
     }
 
+    /**
+     * Carries on a flight from a vanilla save: the drone is at [at] and
+     * flying towards [waypoint], where it will stop and fire.
+     */
+    internal fun resumeFlight(at: ConstFPoint, waypoint: IPoint) {
+        position.xf = at.xf
+        position.yf = at.yf
+        nextDestination = ConstPoint(waypoint.x, waypoint.y)
+        currentDestAngle = atan2(
+            (waypoint.y - ship.shieldOrigin.y).f / shieldSize.y,
+            (waypoint.x - ship.shieldOrigin.x).f / shieldSize.x,
+        )
+        if (currentDestAngle < 0f) currentDestAngle += TWO_PI
+        val dx = waypoint.x - at.xf
+        val dy = waypoint.y - at.yf
+        val distance = sqrt(dx * dx + dy * dy)
+        if (distance > 0f) {
+            vel.xf = dx / distance * typeSpeed
+            vel.yf = dy / distance * typeSpeed
+        }
+        rotation = getAngleFrom(nextDestination, nextStopTarget)
+        pauseTimer = 0f
+        paused = false
+    }
+
     override fun init() {
         shieldSize = ship.shieldHalfSize
 

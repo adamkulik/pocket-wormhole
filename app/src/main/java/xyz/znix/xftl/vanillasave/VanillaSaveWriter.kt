@@ -528,16 +528,18 @@ object VanillaSaveWriter {
         val ships = listOfNotNull(game.player, game.enemy)
         val owner = ships.indexOf(ship)
         // Drones: deployed and armed flags, followed by the flight pod for
-        // space drones. Active beam drones keep the pod that emitted the beam.
+        // space drones. A flying combat drone keeps its position and next
+        // waypoint, and an active beam drone the pod that emitted the beam.
         val dronesSystem = ship.systems.firstOrNull { it is Drones } as Drones?
         val slotDrones = dronesSystem?.drones?.filterNotNull() ?: emptyList()
         for (info in slotDrones) {
             val drone = info.instance as? CombatDrone
             val beam = drone?.let { VanillaBeams.activeDrone(it, ships) }
-            w.bool(beam != null)
+            val flying = beam != null || VanillaDrones.inFlight(drone, ships)
+            w.bool(flying)
             w.bool(info.instance?.isPowered == true)
-            if (beam != null && drone != null) {
-                writeBeamDronePod(w, drone, ships.indexOf(drone.targetShip))
+            if (flying && drone != null) {
+                VanillaDrones.writeFlightPod(w, drone, ships.indexOf(drone.targetShip), beam != null)
             } else {
                 writeDronePod(w, info.type.type)
             }
@@ -666,25 +668,6 @@ object VanillaSaveWriter {
             DroneBlueprint.DroneType.SHIELD -> w.int(0)
             DroneBlueprint.DroneType.REPAIR, DroneBlueprint.DroneType.BATTLE -> {}
         }
-    }
-
-    private fun writeBeamDronePod(w: VanillaSaveByteWriter, drone: CombatDrone, space: Int) {
-        val pos = drone.flightController.position
-        val x = (pos.xf * 1000).roundToInt()
-        val y = (pos.yf * 1000).roundToInt()
-        w.int(0); w.int(space); w.int(space)
-        repeat(2) { w.int(x); w.int(y) } // Current and previous position.
-        val waypoint = drone.flightController.waypoint
-        w.int(waypoint.x * 1000); w.int(waypoint.y * 1000)
-        repeat(6) { w.int(0) }
-        w.int(0); w.int(500); w.int(0) // Buildup, stationary time, cooldown.
-        val angle = (Math.toDegrees(drone.flightController.rotation.toDouble()) * 1000).roundToInt()
-        w.int(angle); w.int(angle)
-        w.int(0); w.int(-1) // Exhaust and remaining attack cycles.
-        repeat(7) { w.int(0) }
-        w.bool(false); w.bool(false)
-        w.int(0); w.int(0); w.int(1000); w.int(0); w.int(0)
-        w.int(x); w.int(y); w.int(0); w.int(angle); w.int(0)
     }
 
     /** A crewmember; with [cloneRoom], one waiting there to be cloned ([deathOrder]th). */

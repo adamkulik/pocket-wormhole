@@ -40,6 +40,7 @@ import xyz.znix.xftl.weapons.Damage;
 import xyz.znix.xftl.vanillasave.VanillaSaveData;
 import xyz.znix.xftl.vanillasave.VanillaSaveApplier;
 import xyz.znix.xftl.vanillasave.VanillaSaveFormat;
+import xyz.znix.xftl.vanillasave.VanillaDrones;
 import xyz.znix.xftl.vanillasave.VanillaProjectiles;
 import xyz.znix.xftl.vanillasave.VanillaWeaponQueues;
 import kotlin.Triple;
@@ -486,6 +487,10 @@ public class InGameState extends MainGame.GameState {
             restoreVanillaProbe(enemy, data.getNearbyShip(), player);
             restoreVanillaMindControl(player, data.getShip(), enemy, data.getNearbyShip(), player);
             restoreVanillaMindControl(enemy, data.getNearbyShip(), player, data.getShip(), player);
+            // Drones that were flying carry on (an active beam's drone is placed by the beam).
+            List<Ship> ships = List.of(player, enemy);
+            VanillaDrones.restoreFlights(player, data.getShip(), ships);
+            VanillaDrones.restoreFlights(enemy, data.getNearbyShip(), ships);
         }
         VanillaProjectiles.restore(data, player, data.getNearbyShip() != null ? enemy : null);
         VanillaWeaponQueues.restore(data, player, data.getNearbyShip() != null ? enemy : null);
