@@ -195,13 +195,16 @@ class FlagshipBoss private constructor(val sector: Sector, val game: InGameState
             }
         } else {
             realBeacon = nextBeacon!!
+
+            // If we were running away, we're allowed to go back to the base
+            // again. Clear this first: updateNextBeacon leaves the next beacon
+            // alone while running away, which left it pointing at the beacon
+            // we just arrived at (no jump shown on the map for a turn).
+            runningAway = false
             updateNextBeacon()
 
             // Don't jump again next turn
             jumping = false
-
-            // If we were running away, we're allowed to go back to the base again.
-            runningAway = false
 
             // Arriving at the base starts the countdown at one (vanilla
             // immediately shows "3 turns until the base is destroyed").
