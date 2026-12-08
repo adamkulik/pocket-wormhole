@@ -80,12 +80,21 @@ abstract class AbstractEnvironment(val game: InGameState, val beacon: Beacon) {
         }
     }
 
+    /**
+     * The tint of the background scenery, like vanilla's SpaceManager: it
+     * reddens as the player's hull drops, and while paused it's dark, with
+     * a red that grows with the damage.
+     */
     open fun pauseShade(game: InGameState): Colour {
         val s = game.player // s for ship
-        val paused = game.isPaused
-        val shade = if (paused) (1.0f - s.health.toFloat() / s.maxHealth.toFloat()) * 0.4f + 0.4f else 1.0f
+        val damage = 1.0f - s.health.toFloat() / s.maxHealth.toFloat()
 
-        return Colour(shade, shade, shade)
+        if (game.isPaused) {
+            return Colour(damage * 0.4f + 0.4f, 0.4f, 0.4f)
+        }
+
+        val greenBlue = 1.0f - damage * damage * 0.5f
+        return Colour(1.0f, greenBlue, greenBlue)
     }
 
     open fun renderBackground(gc: GameContainer, g: Graphics) {
