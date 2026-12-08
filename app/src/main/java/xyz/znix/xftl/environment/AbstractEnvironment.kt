@@ -22,6 +22,10 @@ abstract class AbstractEnvironment(val game: InGameState, val beacon: Beacon) {
     private var planetImage: EnvironmentImage? = null
     private val backgroundShips = ArrayList<BackgroundShip>()
 
+    // Vanilla's big rebel ship, drawn over the fleet while a planetary
+    // anti-ship battery is active (SpaceManager: fleet_big.png at 550,447).
+    private val bigFleetShip: Image by lazy { game.getImg("img/ship/fleet/fleet_big.png") }
+
     init {
         var backgroundList: ImageList = game.eventManager.getImageList("BACKGROUND")
         var planetList: ImageList = game.eventManager.getImageList("PLANET")
@@ -35,7 +39,7 @@ abstract class AbstractEnvironment(val game: InGameState, val beacon: Beacon) {
         planetImage = planetList.getRandom(rand.nextInt())
 
         backgroundShips.clear()
-        val fleet = beacon.event.fleetBackground
+        val fleet = beacon.fleetBackground
         if (fleet != null) {
             initFleet(fleet, rand)
         }
@@ -108,9 +112,16 @@ abstract class AbstractEnvironment(val game: InGameState, val beacon: Beacon) {
             ship.image.drawAlignedCentred(x, y, ps)
         }
 
-        // TODO: Get the big fleet ships working (those are unaffected by the pause darkness)
-        // Mods like Multiverse use quite a lot of them with hyperspace,
-        // so this will sooner or later need attention. Example image here:
+        // The big ship joins the fleet when the beacon's battery is armed,
+        // like the FLEET_EASY_DLC and NO_FUEL_FLEET_DLC events, and isn't
+        // darkened by the pause.
+        if (backgroundShips.isNotEmpty() && game.asb.target != null) {
+            val x = (BIG_SHIP_X * gc.width / 1280f).roundToInt()
+            val y = (BIG_SHIP_Y * gc.height / 720f).roundToInt()
+            bigFleetShip.draw(x.toFloat(), y.toFloat())
+        }
+
+        // TODO: Hyperspace's custom big fleet ships (Multiverse uses quite a lot of them). Example image here:
         // https://cdn.discordapp.com/attachments/859493631215534110/1256333357986480220/Bildschirmfoto_2024-06-28_um_21.40.07.png
     }
 
@@ -137,6 +148,11 @@ abstract class AbstractEnvironment(val game: InGameState, val beacon: Beacon) {
     }
 
     open fun loadFromXML(elem: Element) {
+    }
+
+    companion object {
+        private const val BIG_SHIP_X = 550
+        private const val BIG_SHIP_Y = 447
     }
 
     private class BackgroundShip(

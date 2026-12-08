@@ -102,6 +102,10 @@ public class InGameState extends MainGame.GameState {
 
     // The Anti-Ship Battery hazard for the current beacon (issue #77).
     private final ASBController asb = new ASBController(this);
+
+    public ASBController getAsb() {
+        return asb;
+    }
     private HostileShipUI hostileShipUI;
 
     private boolean enemyIsHostile;
