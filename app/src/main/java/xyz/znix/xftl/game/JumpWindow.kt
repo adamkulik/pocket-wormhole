@@ -998,7 +998,7 @@ class JumpWindow(val game: InGameState, showSectorMap: () -> Unit, val jump: (Be
         // Pick a suitable event
         val eventName: String = when {
             // Rebels have overtaken this beacon
-            // TODO make the rebel fleet background and PDS (once implemented) show up
+            // (Beacon.fleetBackground shows the rebel fleet; the event arms the battery)
             game.currentBeacon.isOvertaken -> when (game.content.enableAdvancedEdition) {
                 true -> "NO_FUEL_FLEET_DLC"
                 false -> "NO_FUEL_FLEET"

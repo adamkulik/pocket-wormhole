@@ -171,6 +171,14 @@ class Beacon(
             }
         }
 
+    /**
+     * The fleet shown behind the ships here. Vanilla turns an overtaken
+     * beacon's event into a FLEET_EASY* (or, waiting there without fuel,
+     * NO_FUEL_FLEET*) one, all of which have a rebel fleet background.
+     */
+    val fleetBackground: FleetBackground?
+        get() = if (isOvertaken) FleetBackground.REBEL else event.fleetBackground
+
     private var actualEnvironment: AbstractEnvironment? = null
 
     init {

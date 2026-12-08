@@ -43,6 +43,9 @@ import kotlin.random.Random
 class ASBController(private val game: InGameState) {
     private var armedTarget: ASBTarget? = null
 
+    /** Which ships the battery fires at, while it's armed. */
+    val target: ASBTarget? get() = armedTarget
+
     // Time until the next ambient (cosmetic) shot.
     private var ambientTimer = 0f
 
