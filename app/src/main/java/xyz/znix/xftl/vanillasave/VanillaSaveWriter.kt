@@ -1,6 +1,7 @@
 package xyz.znix.xftl.vanillasave
 
 import xyz.znix.xftl.Ship
+import xyz.znix.xftl.crew.AbstractCrew
 import xyz.znix.xftl.crew.LivingCrew
 import xyz.znix.xftl.crew.Skill
 import xyz.znix.xftl.AbstractSystem
@@ -574,9 +575,16 @@ object VanillaSaveWriter {
         w.int(0) // unknown
 
         if (member.blueprint.name == "crystal") {
-            w.int(0)
-            w.int(0)
-            w.int(0)
+            // CrystalAlien::SaveState (0x479040 in FTL 1.6.14): the Lockdown
+            // charge and its goal, both as writeFloat (seconds * 1000), then a
+            // bool. Vanilla compares charge >= goal for readiness and draws
+            // the crew box's recharge bar as charge / goal, so a zero goal
+            // gives a crystal that never needs to recharge and no bar.
+            val recharge = AbstractCrew.LOCKDOWN_RECHARGE
+            val charge = (recharge - member.lockdownCooldown).coerceIn(0f, recharge)
+            w.int((charge * VanillaSaveFormat.TICKS_PER_SECOND).roundToInt())
+            w.int((recharge * VanillaSaveFormat.TICKS_PER_SECOND).roundToInt())
+            w.bool(false)
         }
     }
 
