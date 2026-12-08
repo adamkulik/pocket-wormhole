@@ -2221,6 +2221,18 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
             drawSkillBar(g, x + 93, y, crew, Skill.COMBAT)
         }
 
+        // A crewmember with a power (Crystal Lockdown) shows how far it has
+        // recharged: vanilla's crew box (00516aa0 in FTL 1.6.14) draws a
+        // 4px bar on its left edge that fills upwards, in (133, 231, 237).
+        if (crew.lockdownCapable) {
+            val charged = 1f - (crew.lockdownCooldown / AbstractCrew.LOCKDOWN_RECHARGE).coerceIn(0f, 1f)
+            val fill = (charged * (CREW_BOX_HEIGHT - 6)).toInt()
+            if (fill > 0) {
+                g.colour = LOCKDOWN_CHARGE_COLOUR
+                g.fillRect(x - 1f, (y + CREW_BOX_HEIGHT - fill - 3).f, 4f, fill.f)
+            }
+        }
+
         // Draw the health bar
         val maxHpWidth = 49
         val hpFraction = crew.health / crew.maxHealth
@@ -3294,6 +3306,8 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
         private const val CREW_BOX_WIDTH = 86
         private const val CREW_BOX_HEIGHT = 27
         private const val CREW_BOX_SPACING = 30
+
+        private val LOCKDOWN_CHARGE_COLOUR = Colour(133, 231, 237)
     }
 }
 
