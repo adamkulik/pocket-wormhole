@@ -179,6 +179,12 @@ abstract class AbstractCrew(
     open val canFight: Boolean get() = true
     open val canRepair: Boolean get() = true
     open val attackDamageMult: Float get() = 1f
+
+    /**
+     * The sound played (with a 1-3 suffix) each time this crewmember fires
+     * while fighting or sabotaging: vanilla's CrewAnimation picks it by race.
+     */
+    open val shotSound: String get() = "crewLaser"
     open val hasDyingAnimation: Boolean get() = true
     open val suffocationMultiplier: Float get() = 1f
     open val fireDamageMult: Float get() = 1f
@@ -1108,14 +1114,20 @@ abstract class AbstractCrew(
             // When shooting (rather than punching), play the little laser graphic.
             // Purely cosmetic - the damage has already been applied.
             if (!isPunching) {
-                enemyToAttack?.let { target ->
+                // Vanilla shoots at the room's centre when sabotaging a
+                // system, so boarders fire (and are heard) there too.
+                val target = when (action) {
+                    Action.SABOTAGE -> room.pixelCentre
+                    else -> enemyToAttack?.getPixelPositionCentre()
+                }
+                if (target != null) {
                     // Fire from gun height (slightly above the sprite centre).
                     val muzzle = Point(getPixelPositionCentre().x, getPixelPositionCentre().y - 6)
-                    room.ship.spawnCrewShot(muzzle, target.getPixelPositionCentre(), room)
+                    room.ship.spawnCrewShot(muzzle, target, room)
 
-                    // Vanilla plays one of three small-arms shots per attack
-                    // (issue #17).
-                    game.sounds.getSampleOrWarn("crewLaser${(1..3).random()}")?.play()
+                    // Vanilla plays one of three shots per attack, picked
+                    // by race (issues #17, #72).
+                    game.sounds.getSampleOrWarn("$shotSound${(1..3).random()}")?.play()
                 }
             }
         }

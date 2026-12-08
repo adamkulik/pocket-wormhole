@@ -16,6 +16,7 @@ class CrewCrystal(blueprint: CrewBlueprint, animations: Animations, room: Room, 
     override val movementSpeed: Float get() = BASE_MOVEMENT_SPEED * 0.8f
     override val maxHealth: Float get() = 125f
     override val fireFightingSpeed: Float get() = 0.83f
+    override val shotSound: String get() = "rockThrow"
 
     // The Crystal Lockdown ability (wiki: "Crystals possess a Lockdown
     // ability", activated from the crew box or the P hotkey).
