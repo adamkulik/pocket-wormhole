@@ -144,6 +144,7 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
     // change triggers a button rebuild (see render).
     private var lastSubSysBoxX = -1
     private var lastSubSysBoxY = -1
+    private var lastSpeedButtonShown = false
 
     private fun computeSystemsBarScale() {
         if (!PlatformSpecific.INSTANCE.isTouchUi) {
@@ -505,6 +506,7 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
     }
 
     fun updateButtons() {
+        lastSpeedButtonShown = showSpeedButton
         buttons.clear()
         systemsBarButtons.clear()
         computeSystemsBarScale()
@@ -525,8 +527,11 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
         if (PlatformSpecific.INSTANCE.isTouchUi) {
             startX = 531 + 40
             val hasStore = game.currentBeacon?.hasStore == true
-            val widths = if (hasStore) 74 + 60 + 88 + 41 else 74 + 60 + 41
-            val gaps = if (hasStore) 27 + 17 + 17 else 27 + 17
+            // The speed button, if it's turned on, adds 17 + its width.
+            val speedWidth = if (showSpeedButton) GAME_SPEED_BUTTON_WIDTH else 0
+            val speedGap = if (showSpeedButton) 17 else 0
+            val widths = (if (hasStore) 74 + 60 + 88 + 41 else 74 + 60 + 41) + speedWidth
+            val gaps = (if (hasStore) 27 + 17 + 17 else 27 + 17) + speedGap
             val rightBound = if (game.enemy != null) 905 else Int.MAX_VALUE
             buttonScale = min(
                 1.25f,
@@ -568,10 +573,74 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
             showPauseWindow()
         }
         settings.renderScale = buttonScale
+        nextPos += ConstPoint(step(41, 17), 0)
 
         buttons += jump
         buttons += ship
         buttons += settings
+
+        if (showSpeedButton) {
+            val speed = GameSpeedButton(nextPos + ConstPoint(0, 7))
+            speed.renderScale = buttonScale
+            buttons += speed
+        }
+    }
+
+    /** The speed button is opt-in, from OPTIONS / GAMEPLAY. */
+    private val showSpeedButton: Boolean get() = game.mainGame.profile.gameSpeedButton
+
+    /**
+     * The game speed toggle, right of the options wrench: tap to cycle
+     * 1x, 2x, 4x, 8x, 16x. Vanilla FTL has no speed control (the ftlspeed mod
+     * adds one), so it's drawn like the box labels rather than imitating
+     * a vanilla button.
+     */
+    private inner class GameSpeedButton(pos: ConstPoint) : Button(game, pos, ConstPoint(GAME_SPEED_BUTTON_WIDTH, 34)) {
+        private val tooltip = object : StandardTooltip(game) {
+            override fun getText(): String {
+                val speed = game.mainGame.gameSpeed
+                val max = game.mainGame.profile.gameSpeedMax
+                val actual = if (isLimited) "\nThis device manages about ${game.effectiveGameSpeed.roundToInt()}x." else ""
+                return "Game speed: ${speed}x$actual\nTap to cycle up to ${max}x (change the limit in OPTIONS / GAMEPLAY).\n" +
+                        "Long-press (or right-click) to go straight back to 1x.\n\n" +
+                        "Not in vanilla FTL - everything runs faster together, so the game plays the same. " +
+                        "If the device can't keep up it runs as fast as it can, shown by red text."
+            }
+        }
+
+        override fun draw(g: Graphics) {
+            val speed = game.mainGame.gameSpeed
+            val fast = speed > 1
+
+            g.colour = if (hovered) UI_BUTTON_HOVER else UI_TEXT_COLOUR_1
+            Buttons.drawRounded(g, pos.x, pos.y, size.x, size.y, 4)
+            g.colour = if (fast) UI_BUTTON_HOVER else SPEED_BUTTON_FILL
+            Buttons.drawRounded(g, pos.x + 2, pos.y + 2, size.x - 4, size.y - 4, 3)
+
+            val text = "${speed}x"
+            val textColour = when {
+                isLimited -> SYS_ENERGY_BROKEN
+                fast -> JUMP_DISABLED_TEXT
+                else -> SECTOR_CUTOUT_TEXT
+            }
+            font.drawString(pos.x + (size.x - font.getWidth(text)) / 2f, pos.y + 24f, text, textColour)
+
+            if (hovered)
+                g.tooltip = tooltip
+        }
+
+        override fun click(button: Int) {
+            // A long-press is a right click on touch: a quick way back to
+            // normal speed without cycling through the rest.
+            if (button == Input.MOUSE_RIGHT_BUTTON)
+                game.mainGame.resetGameSpeed()
+            else
+                game.mainGame.cycleGameSpeed()
+        }
+
+        // Well below the selected speed: the device can't keep up.
+        private val isLimited: Boolean
+            get() = game.mainGame.gameSpeed > 1 && game.effectiveGameSpeed < game.mainGame.gameSpeed * 0.8f
     }
 
     /**
@@ -1130,7 +1199,7 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
         // moves around the save/load position buttons.
         // We have to do this here since we can't safely call updateButtons
         // mid-way through drawing.
-        if (lastCrewCount != game.playerCrew.size) {
+        if (lastCrewCount != game.playerCrew.size || lastSpeedButtonShown != showSpeedButton) {
             updateButtons()
             lastCrewCount = game.playerCrew.size
         }
@@ -1630,7 +1699,7 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
         // confirmation their pause registered (GitHub issue #173 - pausing
         // during auto-pause to hold a beam's target). Hide only the
         // AUTO-PAUSED banner; the action banners below still show.
-        val showAutoPause = !game.isManuallyPaused()
+        val showAutoPause = !game.isManuallyPaused() && game.isTouchAutoPauseOn
 
         // The power popup sits above the ship UI but under any windows.
         // Manipulating power auto-pauses the game, so show the AUTO-PAUSED
@@ -2410,6 +2479,28 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
         }
     }
 
+    /**
+     * Opens the window an imported vanilla save was showing, without what
+     * the windows before it did; false if the event has no such window.
+     */
+    fun resumeVanillaEvent(root: Event, path: List<Int>, textId: String): Boolean {
+        currentWindow = try {
+            DialogueWindow(game, ship, root, path, textId, this::eventDialogueClosed)
+        } catch (e: IllegalArgumentException) {
+            return false
+        }
+        return true
+    }
+
+    /** The open beacon event window as vanilla saves it (see [DialogueWindow.vanillaWindow]). */
+    val vanillaEventWindow: Pair<String, List<Int>>?
+        get() = (currentWindow as? DialogueWindow)?.vanillaWindow()
+
+    /** See [DialogueWindow.restoreVanillaRolls]. */
+    fun restoreVanillaRolls() {
+        (currentWindow as? DialogueWindow)?.restoreVanillaRolls()
+    }
+
     fun showSyntheticDialogue(syntheticEvent: DialogueWindow.SyntheticEvent) {
         var dialogue = currentWindow as? DialogueWindow
 
@@ -2467,7 +2558,7 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
     fun showOptionsWindow() {
         // This uses the pause window slot, so it doesn't dismiss
         // a regular window, such as the dialogue or game-over windows.
-        pauseWindow = OptionsWindow(game) { pauseWindow = null }
+        pauseWindow = OptionsWindow(game) { showPauseWindow() }
     }
 
     fun showKeybindWindow() {
@@ -2556,7 +2647,7 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
             if (sectorInfo == null)
                 return@SectorMapWindow
 
-            val sector = game.gameMap.generateSector(sectorInfo, game)
+            val sector = game.gameMap.generateSector(sectorInfo, game, null, game.delayedQuests.toList())
 
             // Jump via the proper jump path (GitHub issue #63): the jump-out
             // animation plays, then arrival at the new sector's start beacon
@@ -2825,7 +2916,7 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
         // mark it finished before the window opens. This is the single
         // choke point for every game-over screen (the flagship win, the
         // defeat checks and the debug command).
-        game.markRunEnded()
+        game.markRunEnded(outcome == GameOverWindow.Outcome.WIN)
 
         currentWindow = GameOverWindow(game, outcome)
     }
@@ -3267,6 +3358,9 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
     }
 
     companion object {
+        private const val GAME_SPEED_BUTTON_WIDTH = 52
+        private val SPEED_BUTTON_FILL = Colour(32, 46, 51, 230)
+
         /**
          * How much selected crew are enlarged by in the touch UI's
          * room-selection mode (see [crewEnlargeScale]).

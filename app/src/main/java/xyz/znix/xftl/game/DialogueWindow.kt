@@ -14,7 +14,13 @@ import xyz.znix.xftl.savegame.RefLoader
 import xyz.znix.xftl.savegame.SaveUtil
 import xyz.znix.xftl.sector.Choice
 import xyz.znix.xftl.sector.Event
+import xyz.znix.xftl.sector.EventList
 import xyz.znix.xftl.sector.EventStatus
+import xyz.znix.xftl.sector.EventText
+import xyz.znix.xftl.sector.IEvent
+import xyz.znix.xftl.sector.IEventText
+import xyz.znix.xftl.sector.TextList
+import xyz.znix.xftl.sector.VanillaEventWalker
 import xyz.znix.xftl.sector.EventSystemUpgrade
 import xyz.znix.xftl.sys.Input
 import xyz.znix.xftl.sys.PlatformSpecific
@@ -90,6 +96,20 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
 
     private val continueEvent = EvaluatedEvent(null, game, null, 0)
 
+    /**
+     * Whether this window shows the current beacon's event, whose state
+     * vanilla saves: the choices taken from its first window ([choicePath],
+     * each an index into its event's choices) and the current window's text.
+     */
+    private var beaconEvent = false
+    private val choicePath = ArrayList<Int>()
+
+    /**
+     * The window a vanilla save was showing when it was imported. Vanilla
+     * already gave its rewards, so they aren't added again.
+     */
+    private var resumedEvent: EvaluatedEvent? = null
+
     constructor(game: InGameState, playerShip: Ship, startingEvent: Event?, seed: Int, close: () -> Unit)
             : this(game, playerShip, close) {
         setupStartingEvent(startingEvent, seed, null)
@@ -108,12 +128,40 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
         setupStartingEvent(startingEvent, seed, firstRunTip)
     }
 
+    /**
+     * The window an imported vanilla save was showing: the beacon's event
+     * [root], followed through [path] to the event showing [textId].
+     * Nothing of the windows before it, nor of this one, happens again.
+     */
+    constructor(game: InGameState, playerShip: Ship, root: Event, path: List<Int>, textId: String, close: () -> Unit)
+            : this(game, playerShip, close) {
+        val rolls = game.currentBeacon.vanillaRolls
+        val (event, choice) = followPath(root, null, path, 0, textId, rolls)
+            ?: throw IllegalArgumentException("No window with text '$textId' along $path")
+        val rolled = rollsAlong(rolls, path)
+        // The seed that picks the saved text from its text list, if vanilla's
+        // own pick doesn't.
+        val seedRand = Random(textId.hashCode())
+        val evaluated = generateSequence { seedRand.nextInt() }.take(256)
+            .map { EvaluatedEvent(event, game, choice, it, rolled.takeIf { r -> pickedText(event, r) == textId }) }
+            .first { it.textId == textId }
+        beaconEvent = true
+        choicePath += path
+        game.eventChoices = path.toList()
+        loadEvent(evaluated, resumed = true)
+    }
+
     private fun setupStartingEvent(startingEvent: Event?, seed: Int, firstRunTip: String?) {
+        if (startingEvent != null && startingEvent === game.currentBeacon.event) {
+            beaconEvent = true
+            game.eventChoices = emptyList()
+        }
 
         // Starting event can be null to get the window open before adding
         // a synthetic event.
         if (startingEvent != null) {
-            loadEvent(EvaluatedEvent(startingEvent, game, null, seed))
+            val rolls = if (beaconEvent) game.currentBeacon.vanillaRolls else null
+            loadEvent(EvaluatedEvent(startingEvent, game, null, seed, rolls))
             if (firstRunTip != null)
                 extraText += "\n\n" + firstRunTip
         } else {
@@ -124,8 +172,16 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
         }
     }
 
-    private fun loadEvent(event: EvaluatedEvent) {
+    private fun loadEvent(event: EvaluatedEvent, resumed: Boolean = false) {
         extraText = ""
+
+        // A resumed window's ship, quest and unlock were dealt with before the save.
+        if (resumed) {
+            resumedEvent = event
+            if (event.event.isStore) game.currentBeacon.hasStore = true
+            showEvent(event)
+            return
+        }
 
         game.loadEventShip(event.event)
 
@@ -165,6 +221,10 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
             }
         }
 
+        showEvent(event)
+    }
+
+    private fun showEvent(event: EvaluatedEvent) {
         // Events that have no text are valid, usually they are the result of a choice
         // Eg, to give the player some items and close the menu
         if (event.text == null) {
@@ -187,7 +247,7 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
 
         val newOptions = ArrayList<EvaluatedEvent>()
         for ((idx, choice) in event.event.choices.withIndex())
-            newOptions.add(EvaluatedEvent(choice.event.resolve(), game, choice, event.choiceSeeds[idx]))
+            newOptions.add(option(event, idx, choice))
 
         // Walk backwards from the end of the options list, removing
         // anything that's not suitable. Aside from iteration order,
@@ -266,10 +326,14 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
             val prefix = "${i + 1}. "
             var text = prefix + option.choiceText
 
+            drawOptionFrame(g, i, colour)
+
             // Handle the 'continue' option, since it fails if
             // we try to read its resources.
             if (option.isContinue) {
                 drawText(textY, text, colour, rebuildBBs)
+                if (rebuildBBs)
+                    widenOptionArea(i, null)
                 continue
             }
 
@@ -327,7 +391,11 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
                     boxPos = ConstPoint(maxBoxX, centreY)
                 }
 
-                drawResourceBox(g, option.choiceResources, boxPos, boxSize, colour)
+                // On touch the rewards sit inside the option's own frame
+                // (see drawOptionFrame), as on iOS, without a box of their own
+                drawResourceBox(g, option.choiceResources, boxPos, boxSize, colour, !PlatformSpecific.INSTANCE.isTouchUi)
+                if (rebuildBBs)
+                    widenOptionArea(i, Rectangle(boxPos.x.f, boxPos.y.f, boxSize.x.f, boxSize.y.f))
 
                 // Leave a 10px gap below the resource box. The box is
                 // drawn over the option's vertical span (its top is the
@@ -342,6 +410,8 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
                 textY += TEXT_OPTION_TOP_OFFSET
                 textY = drawText(textY, text, colour, rebuildBBs)
                 textY += TEXT_OPTION_BOTTOM_MARGIN
+                if (rebuildBBs)
+                    widenOptionArea(i, null)
             }
         }
     }
@@ -392,7 +462,55 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
         }
 
         val text = "1. " + game.translator["continue"]
+        drawOptionFrame(g, 0, colour)
         drawText(textY, text, colour, rebuildBBs)
+        if (rebuildBBs)
+            widenOptionArea(0, null)
+    }
+
+    /**
+     * Touch: the iOS port draws each choice as a framed button. The frame
+     * is the option's tap area (see [widenOptionArea]), so it's only there
+     * from the second frame the event is shown on.
+     */
+    private fun drawOptionFrame(g: Graphics, index: Int, colour: Colour) {
+        if (!PlatformSpecific.INSTANCE.isTouchUi)
+            return
+        val bb = optionBoundingBoxes.getOrNull(index) ?: return
+
+        g.colour = OPTION_FRAME_FILL
+        g.fillRect(bb.x, bb.y, bb.width, bb.height)
+
+        g.colour = colour
+        g.drawRect(bb.x, bb.y, bb.width - 1, bb.height - 1)
+        g.drawRect(bb.x + 1, bb.y + 1, bb.width - 3, bb.height - 3)
+    }
+
+    /**
+     * Touch: grow an option's tap area (the text's bounding box) to cover
+     * its reward box too, plus some padding, making it the framed button
+     * [drawOptionFrame] draws.
+     */
+    private fun widenOptionArea(index: Int, resourceBox: Rectangle?) {
+        if (!PlatformSpecific.INSTANCE.isTouchUi)
+            return
+        val bb = optionBoundingBoxes.getOrNull(index) ?: return
+
+        var minX = bb.x
+        var minY = bb.y
+        var maxX = bb.x + bb.width
+        var maxY = bb.y + bb.height
+        if (resourceBox != null) {
+            minX = min(minX, resourceBox.x)
+            minY = min(minY, resourceBox.y)
+            maxX = max(maxX, resourceBox.x + resourceBox.width)
+            maxY = max(maxY, resourceBox.y + resourceBox.height)
+        }
+
+        optionBoundingBoxes[index] = Rectangle(
+            minX - OPTION_FRAME_PAD_X, minY - OPTION_FRAME_PAD_Y,
+            maxX - minX + 2 * OPTION_FRAME_PAD_X, maxY - minY + 2 * OPTION_FRAME_PAD_Y
+        )
     }
 
     private fun findResourceBoxSize(resourceSet: ResourceSet): IPoint {
@@ -496,15 +614,20 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
         return ConstPoint(width, height)
     }
 
-    private fun drawResourceBox(g: Graphics, resourceSet: ResourceSet, pos: IPoint, size: IPoint, textColour: Colour) {
+    private fun drawResourceBox(
+        g: Graphics, resourceSet: ResourceSet, pos: IPoint, size: IPoint, textColour: Colour,
+        boxed: Boolean = true
+    ) {
         var y = pos.y
 
-        g.colour = Constants.REWARDS_BACKGROUND
-        g.fillRect(pos.x.f, y.f, size.x.f, size.y.f)
+        if (boxed) {
+            g.colour = Constants.REWARDS_BACKGROUND
+            g.fillRect(pos.x.f, y.f, size.x.f, size.y.f)
 
-        g.colour = textColour
-        g.drawRect(pos.x.f, y.f, size.x - 1f, size.y - 1f)
-        g.drawRect(pos.x.f + 1, y + 1f, size.x - 3f, size.y - 3f)
+            g.colour = textColour
+            g.drawRect(pos.x.f, y.f, size.x - 1f, size.y - 1f)
+            g.drawRect(pos.x.f + 1, y + 1f, size.x - 3f, size.y - 3f)
+        }
 
         var resourceX = pos.x + RESOURCE_LEFT_START
 
@@ -831,7 +954,8 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
             return
 
         // Add any resources the currently-visible event dropped.
-        addResources(event)
+        if (event !== resumedEvent)
+            addResources(event)
 
         if (choice.isContinue) {
             currentEvent = null
@@ -839,7 +963,21 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
             return
         }
 
+        if (beaconEvent) {
+            choicePath += event.event.choices.indexOf(choice.choice)
+            game.eventChoices = choicePath.toList()
+        }
         loadEvent(choice)
+    }
+
+    /**
+     * What vanilla saves of this window: the shown text's id and the
+     * choices taken to reach it, or null if it isn't the beacon's event.
+     */
+    fun vanillaWindow(): Pair<String, List<Int>>? {
+        val event = currentEvent ?: return null
+        if (!beaconEvent || syntheticEvents.isNotEmpty()) return null
+        return (event.textId ?: return null) to choicePath.toList()
     }
 
     fun addSyntheticEvent(syntheticEvent: SyntheticEvent) {
@@ -991,6 +1129,62 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
         }
     }
 
+    /** The [idx]th choice of [event], leading where vanilla's rolls said if there are any. */
+    private fun option(event: EvaluatedEvent, idx: Int, choice: Choice): EvaluatedEvent {
+        val rolled = event.rolled?.choices?.getOrNull(idx)
+        // (rolls that don't fit the event lists are someone else's)
+        val picked = rolled?.let { pick(choice.event, it.listPath) }
+        return EvaluatedEvent(picked ?: choice.event.resolve(), game, choice, event.choiceSeeds[idx],
+            rolled.takeIf { picked != null })
+    }
+
+    /** The event vanilla picked through event lists, or null if [path] doesn't fit. */
+    private fun pick(event: IEvent, path: List<Int>): Event? {
+        var current = event
+        for (index in path) {
+            current = (current as? EventList)?.events?.getOrNull(index) ?: return null
+        }
+        return current as? Event
+    }
+
+    private fun rollsAlong(rolls: VanillaEventWalker.Rolled?, path: List<Int>): VanillaEventWalker.Rolled? =
+        path.fold(rolls) { node, index -> node?.choices?.getOrNull(index) }
+
+    /** The id of the text vanilla picked for [event] with [rolled]. */
+    private fun pickedText(event: Event, rolled: VanillaEventWalker.Rolled?): String? {
+        val text = event.text
+        if (text is TextList && rolled != null && rolled.textIndex in text.items.indices)
+            return text.items[rolled.textIndex].resolveId(Random(0))
+        return (text as? EventText)?.id
+    }
+
+    private fun followPath(
+        event: Event, choice: Choice?, path: List<Int>, depth: Int, textId: String,
+        rolls: VanillaEventWalker.Rolled?
+    ): Pair<Event, Choice?>? {
+        if (depth == path.size)
+            return if (hasText(event.text, textId)) event to choice else null
+        val next = event.choices.getOrNull(path[depth]) ?: return null
+        val rolled = rolls?.choices?.getOrNull(path[depth])
+        // Vanilla's own pick first, then any that has the saved window.
+        val picked = rolled?.let { pick(next.event, it.listPath) }
+        for (leaf in listOfNotNull(picked) + leaves(next.event))
+            followPath(leaf, next, path, depth + 1, textId, rolled)?.let { return it }
+        return null
+    }
+
+    private fun leaves(event: IEvent): List<Event> = when (event) {
+        is Event -> listOf(event)
+        is EventList -> event.events.flatMap { leaves(it) }
+        else -> listOf(event.resolve())
+    }
+
+    private fun hasText(text: IEventText?, id: String): Boolean = when (text) {
+        is EventText -> text.id == id
+        is TextList -> text.items.any { hasText(it, id) }
+        else -> false
+    }
+
     private fun checkClosed() {
         if (syntheticEvents.isNotEmpty() || currentEvent != null)
             return
@@ -1002,8 +1196,12 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
         currentEvent?.let { event ->
             val currentEventElem = Element("currentEvent")
             saveEEToXML(event, currentEventElem, refs)
+            if (event === resumedEvent)
+                currentEventElem.setAttribute("resumed", "true")
             elem.addContent(currentEventElem)
         }
+        if (beaconEvent)
+            elem.setAttribute("beaconChoices", choicePath.joinToString(","))
 
         for (ev in syntheticEvents) {
             val syntheticElem = Element("syntheticEvent")
@@ -1031,6 +1229,12 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
         val currentEventElem = elem.getChild("currentEvent")
         if (currentEventElem != null) {
             currentEvent = loadEEFromXML(currentEventElem, refs)
+            if (currentEventElem.getAttributeValue("resumed") == "true")
+                resumedEvent = currentEvent
+        }
+        elem.getAttributeValue("beaconChoices")?.let { path ->
+            beaconEvent = true
+            choicePath += path.split(",").filter { it.isNotEmpty() }.map { it.toInt() }
         }
 
         for (syntheticElem in elem.getChildren("syntheticEvent")) {
@@ -1046,6 +1250,27 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
         options = ArrayList()
         for (optionElem in elem.getChildren("option")) {
             (options as ArrayList).add(loadEEFromXML(optionElem, refs))
+        }
+    }
+
+    /**
+     * After loading PW+'s own save, once the current beacon is known: what
+     * vanilla rolled for these windows, which comes from the beacon.
+     */
+    fun restoreVanillaRolls() {
+        val shown = currentEvent
+        if (beaconEvent && shown != null) {
+            val rolled = rollsAlong(game.currentBeacon.vanillaRolls, choicePath)
+            val restored = shown.withRolls(game, rolled)
+            if (resumedEvent === shown) resumedEvent = restored
+            currentEvent = restored
+            options = options.map { option ->
+                val choice = option.choice ?: return@map option
+                val index = shown.event.choices.indexOf(choice)
+                val node = rolled?.choices?.getOrNull(index)
+                if (node != null && pick(choice.event, node.listPath) === option.event) option.withRolls(game, node)
+                else option
+            }
         }
     }
 
@@ -1094,7 +1319,9 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
         private val eventInt: Event?,
         game: InGameState,
         val choice: Choice?,
-        val seed: Int
+        val seed: Int,
+        /** What vanilla rolled for this event when it made the sector, if it did. */
+        val rolled: VanillaEventWalker.Rolled? = null
     ) {
         // The order this is used in must be deterministic, so only
         // the resources can lazy-use this.
@@ -1102,8 +1329,20 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
 
         val isContinue: Boolean = eventInt == null
         val event: Event get() = eventInt ?: throw Exception("Continue does not have an event")
-        val resources by lazy { event.resolveResources(game, rand) }
-        val text: String? = eventInt?.text?.resolve(rand)
+        val resources by lazy { event.resolveResources(game, rand, rolled) }
+
+        fun withRolls(game: InGameState, rolls: VanillaEventWalker.Rolled?) =
+            EvaluatedEvent(eventInt, game, choice, seed, rolls)
+
+        // The text vanilla picked from its list, if it made this event
+        private val shownText: IEventText? = eventInt?.text.let { text ->
+            val index = rolled?.textIndex ?: -1
+            if (text is TextList && index in text.items.indices) text.items[index] else text
+        }
+        val text: String? = shownText?.resolve(rand)
+
+        /** The id of [text] in the text files, which vanilla saves. */
+        val textId: String? = shownText?.resolveId(Random(seed))
 
         /**
          * If this event is being displayed as a choice inside another event,
@@ -1168,5 +1407,10 @@ class DialogueWindow private constructor(val game: InGameState, val playerShip: 
         private const val RESOURCE_LEFT_START = 5
         private const val RESOURCE_ICON_SPACING = 30
         private const val RESOURCE_RIGHT_SPACING = 9
+
+        // Touch: the padding around a framed option, see drawOptionFrame
+        private const val OPTION_FRAME_PAD_X = 7
+        private const val OPTION_FRAME_PAD_Y = 3
+        private val OPTION_FRAME_FILL = Colour(0f, 0f, 0f, 0.25f)
     }
 }

@@ -17,6 +17,7 @@ import xyz.znix.xftl.rendering.Image
 import xyz.znix.xftl.rendering.WindowRenderer
 import xyz.znix.xftl.sys.GameContainer
 import xyz.znix.xftl.sys.Input
+import xyz.znix.xftl.sys.PlatformSpecific
 import xyz.znix.xftl.sys.ResourceContext
 import xyz.znix.xftl.ui.*
 import java.io.IOException
@@ -31,6 +32,9 @@ class SelectShipState(private val datafile: Datafile, private val main: MainGame
     // vanilla 1.6.14, issue #109 - see the render code that uses it).
     private val HANGAR_SHIP_CENTRE_X = 630
     private val HANGAR_SHIP_CENTRE_Y = 210
+    // Sampled from a vanilla 1.6.14 screenshot
+    private val AE_WARNING_RED = Colour(235, 10, 8)
+    private val AE_WARNING_GLOW = Colour(130, 0, 0, 22)
 
     private val shipSelectorPos = ConstPoint(20, 50)
 
@@ -61,12 +65,22 @@ class SelectShipState(private val datafile: Datafile, private val main: MainGame
         set(value) {
             main.profile.advancedEdition = value
 
-            // Move off an AE-only ship, and refresh the A/B/C buttons.
-            if (!isShipSelectable(current.baseBlueprint))
-                selectShip(firstSelectableShip())
-            else
-                selectShip(currentBlueprint)
+            // Refresh the A/B/C buttons. Like vanilla, an AE-only ship that's
+            // being shown stays, with a warning over it (see
+            // currentShipNeedsAe) and START disabled. The ship itself is
+            // kept: rebuilding its editor would drop any edits, and draws
+            // the rooms without their system icons for a frame.
+            updateTypeButtons(currentBlueprint)
         }
+
+    /**
+     * True when the ship being shown is AE-only and AE content is off:
+     * vanilla then draws hangar_advanced_warning over the ship and START
+     * does nothing. An edited ship always gets AE content (see
+     * startGame), so it's never blocked.
+     */
+    val currentShipNeedsAe: Boolean
+        get() = !advancedEdition && !isShipEdited && current.baseBlueprint !in nonAeShips
 
     /**
      * The player ships that exist without Advanced Edition content - the
@@ -92,6 +106,7 @@ class SelectShipState(private val datafile: Datafile, private val main: MainGame
 
     private val startGameButton: StartGameButton
     private val advancedBox: AdvancedEditionBox
+    private val mainMenuButton: MainMenuButton?
 
     private val uiProvider: UIProvider = ShipSelectUIProvider()
     private val shipSelector: WidgetContainer
@@ -118,6 +133,10 @@ class SelectShipState(private val datafile: Datafile, private val main: MainGame
         startGameButton = StartGameButton(this)
         advancedBox = AdvancedEditionBox(this)
         editFileControls = EditFileControls(this)
+        mainMenuButton = if (PlatformSpecific.INSTANCE.isTouchUi)
+            MainMenuButton(this, 200 + editFileControls.editBtnWidth + 10, 10)
+        else
+            null
 
         val background = getImg("img/window_base.png")
         val outline = getImg("img/window_outline.png")
@@ -172,7 +191,7 @@ class SelectShipState(private val datafile: Datafile, private val main: MainGame
     }
 
     private fun firstSelectableShip(): ShipBlueprint {
-        return (ships.firstOrNull { isShipSelectable(it.name) } ?: ships.first()).real
+        return (ships.firstOrNull { isShipPlayable(it.name) } ?: ships.first()).real
     }
 
     override fun shutdown() {
@@ -197,6 +216,7 @@ class SelectShipState(private val datafile: Datafile, private val main: MainGame
         advancedBox.draw(g)
 
         editFileControls.draw(g)
+        mainMenuButton?.draw(g)
 
         g.pushTransform()
         // Centre each ship's hull art at a fixed hangar point, measured
@@ -221,6 +241,9 @@ class SelectShipState(private val datafile: Datafile, private val main: MainGame
         editor.hideRooms = roomsHidden && !isShipEdited
         editor.draw(g)
         g.popTransform()
+
+        if (currentShipNeedsAe)
+            drawAeWarning(g)
 
         if (shipListVisible) {
             shipList.draw(container, g)
@@ -250,6 +273,7 @@ class SelectShipState(private val datafile: Datafile, private val main: MainGame
         advancedBox.mouseClicked(button)
 
         editFileControls.mouseClicked(button)
+        mainMenuButton?.mouseClicked(button)
 
         shipSelector.mouseClicked(button)
     }
@@ -308,7 +332,18 @@ class SelectShipState(private val datafile: Datafile, private val main: MainGame
             return
         }
 
+        // Like vanilla, Esc (Back on Android) leaves the hangar - unless
+        // the ship editor is open, which uses it to close its menus.
+        if (key == Input.KEY_ESCAPE && !isShipEdited) {
+            backToMainMenu()
+            return
+        }
+
         editor.keyReleased(key, c)
+    }
+
+    fun backToMainMenu() {
+        main.switchToMainMenu()
     }
 
     fun getImg(path: String): Image {
@@ -339,7 +374,37 @@ class SelectShipState(private val datafile: Datafile, private val main: MainGame
         return SILFontLoader(font)
     }
 
+    /** "ENABLE ADVANCED EDITION CONTENT TO ACCESS", centred over the ship. */
+    private fun drawAeWarning(g: Graphics) {
+        val text = translator.translations["hangar_advanced_warning"] ?: "ENABLE ADVANCED EDITION\nCONTENT TO ACCESS"
+        val lines = text.replace("\\n", "\n").split('\n')
+        // Measured against a vanilla 1.6.14 screenshot: centred on the
+        // ship, 38px between the lines (the font's line spacing).
+        val lineHeight = aeWarningFont.lineSpacing * 2
+        val top = HANGAR_SHIP_CENTRE_Y + 2 - lines.size * lineHeight / 2
+
+        // Red text straight over the ship, like vanilla (no backdrop),
+        // centred on the area the hangar ships fit in, (306,12)-(953,407).
+        for ((i, line) in lines.withIndex()) {
+            val y = top + 32f + i * lineHeight
+            // Vanilla's soft dark-red glow, about 4px wide and fading out:
+            // many faint copies around the text, which add up near it.
+            for (dx in -4..4) for (dy in -4..4) {
+                if ((dx != 0 || dy != 0) && dx * dx + dy * dy <= 16)
+                    aeWarningFont.drawStringCentred(306f + dx, y + dy, (953 - 306).f, line, AE_WARNING_GLOW)
+            }
+            aeWarningFont.drawStringCentred(306f, y, (953 - 306).f, line, AE_WARNING_RED)
+        }
+    }
+
+    // Vanilla draws it in JustinFont12Bold at twice the size: that matches
+    // its screenshot's line widths (about 440 and 335px) and 38px spacing.
+    private val aeWarningFont by lazy { getFont("JustinFont12Bold").apply { scale = 2f } }
+
     fun startGame(selected: Difficulty) {
+        if (currentShipNeedsAe)
+            return
+
         val editedShip = if (isShipEdited) editor.ship else null
 
         // A ship edited in the hangar can use any system, AE ones included,
@@ -360,8 +425,11 @@ class SelectShipState(private val datafile: Datafile, private val main: MainGame
 
     private fun selectShip(blueprint: ShipBlueprint) {
         editor = ShipEditor(this, EditableShip.fromBlueprint(blueprint))
+        updateTypeButtons(blueprint)
+    }
 
-        // Update the A/B/C variant buttons
+    /** Update the A/B/C variant buttons for the given ship. */
+    private fun updateTypeButtons(blueprint: ShipBlueprint) {
         val family = shipFamilies.byShipId[blueprint.name]
         val typeId = family?.ships?.indexOf(blueprint.name) ?: 0
 
@@ -428,13 +496,18 @@ class SelectShipState(private val datafile: Datafile, private val main: MainGame
     }
 
     /**
-     * Whether a ship can be picked: unlocked, and available with the
-     * current Advanced Edition setting.
+     * Whether a ship can be picked: it's unlocked. Like vanilla, AE-only
+     * ships can be picked with AE content off too - they're then shown with
+     * hangar_advanced_warning over them and can't be started (see
+     * currentShipNeedsAe).
      */
     fun isShipSelectable(shipName: String): Boolean {
-        if (!advancedEdition && shipName !in nonAeShips)
-            return false
         return isShipUnlocked(shipName)
+    }
+
+    /** Whether a run can be started with this ship, with the current AE setting. */
+    private fun isShipPlayable(shipName: String): Boolean {
+        return (advancedEdition || shipName in nonAeShips) && isShipUnlocked(shipName)
     }
 
     fun isFamilyUnlocked(family: ShipFamily): Boolean {
@@ -506,7 +579,7 @@ class SelectShipState(private val datafile: Datafile, private val main: MainGame
      * player has actually unlocked.
      */
     private fun randomUnlockedShip(): ShipBlueprint {
-        val unlocked = ships.filter { isShipSelectable(it.name) }
+        val unlocked = ships.filter { isShipPlayable(it.name) }
         return (unlocked.ifEmpty { ships }).random().real
     }
     private inner class ShipSelectUIProvider : UIProvider {

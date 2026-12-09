@@ -1,6 +1,8 @@
 package xyz.znix.xftl.vanillasave
 
 import xyz.znix.xftl.game.Difficulty
+import xyz.znix.xftl.math.ConstFPoint
+import xyz.znix.xftl.weapons.DroneBlueprint
 
 /** A parsed vanilla continue.sav (format 11). */
 class VanillaSaveData {
@@ -26,16 +28,73 @@ class VanillaSaveData {
     var scoreShipsDefeated: Int = 0
     var scoreBeaconsVisited: Int = 0
     var scoreScrapCollected: Int = 0
+    var scoreCrewHired: Int = 0
 
     // Seeds / fleet
     var sectorTreeSeed: Int = 0
+
+    /** One flag per sector of the map (column by column): visited. */
+    val sectorRoute = ArrayList<Boolean>()
     var sectorLayoutSeed: Int = 0
     var fleetOffset: Int = 0
     var fleetFudge: Int = 0
     var pursuitMod: Int = 0
 
+    // The rebel flagship (the last stand): whether it's shown, how many
+    // beacons along its path to the base it is, whether it's on the move or
+    // retreating, how many turns it has spent at the base, and its stage.
+    var flagshipVisible: Boolean = false
+    var flagshipHop: Int = 0
+    var flagshipMoving: Boolean = false
+    var flagshipRetreating: Boolean = false
+    var flagshipBaseTurns: Int = 0
+    var flagshipStage: Int = 1
+
     // The encounter tail, preserved verbatim for re-export
     var tail: ByteArray = ByteArray(0)
+
+    /**
+     * The ship at the current beacon (the one being fought or talked to), as
+     * vanilla saved it, if there is one and its section could be read.
+     */
+    var nearbyShip: ShipData? = null
+    var nearbyShipIsFlagship: Boolean = false
+
+    /**
+     * The beacon's event window: the text vanilla shows ("" with none open),
+     * the choices taken from the event's first window, and whether the
+     * event is done with (vanilla's unknown_alpha).
+     */
+    var eventText: String = ""
+    var eventChoices: List<Int> = emptyList()
+    var eventDone: Boolean = false
+
+    /** The seed of the ship the beacon's event made (the encounter's). */
+    var eventShipSeed: Int = 0
+    internal var projectiles: List<VanillaProjectiles.Shot> = emptyList()
+
+    // The current beacon's hazards
+    var redGiant: Boolean = false
+    var pulsar: Boolean = false
+    var pds: Boolean = false
+    var asteroids: Boolean = false
+    var nearbyAI: NearbyShipAI? = null
+
+    /** The nearby ship's AI: whether it gave up or is running, and when it will. */
+    class NearbyShipAI {
+        var surrendered = false
+        var escaping = false
+        var destroyed = false
+        var surrenderThreshold = 0
+        var escapeThreshold = -1
+
+        /** Counts down to 0, when the ship jumps away. */
+        var escapeTicks = 15000
+        var stalemateTriggered = false
+        var stalemateTicks = 0
+        var boardingAttempts = 0
+        var boardersNeeded = 0
+    }
 
     // Map
     var currentBeaconId: Int = 0
@@ -60,6 +119,15 @@ class VanillaSaveData {
         var ftlProgressTicks: Int = 0
 
         val crew = ArrayList<VanillaCrew>()
+
+        /** Each weapon's charge, in ticks, from the save's extended ship info (if it could be read). */
+        val weaponCharge = ArrayList<Int>()
+        internal val weaponModules = ArrayList<VanillaWeaponQueues.Module>()
+        var hacking: VanillaSaveData.HackingState? = null
+
+        /** Mind control: ticks since it took hold and how long it lasts (0, 0 when idle). */
+        var mindTicks: Int = 0
+        var mindGoal: Int = 0
         val systems = HashMap<String, VanillaSystem>() // keyed by vanilla slot name
         var cloneProgress: Int = 0
         var cloneGoal: Int = 0
@@ -67,6 +135,13 @@ class VanillaSaveData {
         var shieldsRechargeTicks: Int = 0
         var superShield: Int = 0
         var superShieldMax: Int = 5
+        var hostile: Boolean = true
+
+        /** Burning tiles: room, tile as in the file (columns first) and the fire's health, 1-100. */
+        val fires: MutableList<Triple<Int, Int, Int>> = ArrayList()
+
+        /** Every artillery gun's system: the flagship has one per gun, in its blueprint's order. */
+        val artillery: MutableList<VanillaSystem> = ArrayList()
         var cloakTicks: Int = 0
         var cloakGoal: Int = 0
         var cloakActive: Boolean = false
@@ -88,10 +163,13 @@ class VanillaSaveData {
         var roomSquare: Int = 0
         var isPlayer: Boolean = true
         var cloneReady: Int = 0
+        var deathOrder: Int = -1
         var savedSquare: Int = 0
         var savedRoom: Int = 0
         val skills = HashMap<String, Int>() // slot name to xp actions
         var colour: Int = 0
+        var mindControlled: Boolean = false
+        var stunTicks: Int = 0
     }
 
     class VanillaSystem {
@@ -104,6 +182,9 @@ class VanillaSaveData {
         var damageProgress: Int = 0
         var hackLevel: Int = 0
         var hacked: Boolean = false
+        /** The fraction of an artillery gun's cooldown elapsed, when available. */
+        var artilleryCharge: Float? = null
+        internal var artilleryModule: VanillaWeaponQueues.Module? = null
         // Vanilla's temporary capacity modifiers: cap, loss, divisor.
         // Real saves carry (1000, 0, 1) on every system.
         var tempCapacityCap: Int = 0
@@ -114,14 +195,33 @@ class VanillaSaveData {
     class VanillaDoor {
         var maxHealth: Int = 4
         var health: Int = 4
+        var nominalHealth: Int = 4
         var open: Boolean = false
+    }
+
+    /** Vanilla's hacking system: the system it targets, its probe and its pulse. */
+    class HackingState {
+        var targetSystem: Int = -1
+        var probeLaunched: Boolean = false
+        var probeLanded: Boolean = false
+        var targeting: Boolean = false
+        var pulseTicks: Int = 0
+        var pulseGoalTicks: Int = 0
+        var noProbe: Boolean = false
+        var flightSpace: Int = -1
+        var flightPosition = ConstFPoint(0f, 0f)
+        var attachPosition = ConstFPoint(0f, 0f)
+        var isFlying: Boolean = false
     }
 
     class VanillaDrone {
         var name: String = ""
         var armed: Boolean = false
         var health: Int = 20
+        internal var combatPod: CombatPod? = null
     }
+
+    internal data class CombatPod(val space: Int, val position: ConstFPoint, val waypoint: ConstFPoint?)
 
     class VanillaBeacon {
         var visitCount: Int = 0
@@ -166,7 +266,23 @@ object VanillaSaveParser {
      * counts per room and door count for the saved blueprint id (the format
      * stores rooms and doors without counts, so the layout resolves them).
      */
-    fun parse(data: ByteArray, layoutFor: (String) -> Pair<List<Int>, Int>): VanillaSaveData {
+    fun parse(data: ByteArray, layoutFor: (String) -> Pair<List<Int>, Int>): VanillaSaveData =
+        parse(data, layoutFor) { null }
+
+    /** With [droneTypeOf], the weapons' charge can be read past the ship's drones. */
+    fun parse(
+        data: ByteArray,
+        layoutFor: (String) -> Pair<List<Int>, Int>,
+        droneTypeOf: (String) -> DroneBlueprint.DroneType?
+    ): VanillaSaveData = parse(data, layoutFor, droneTypeOf) { 1 }
+
+    /** With [artilleryOf], the number of artillery guns on a blueprint, the flagship can be read. */
+    fun parse(
+        data: ByteArray,
+        layoutFor: (String) -> Pair<List<Int>, Int>,
+        droneTypeOf: (String) -> DroneBlueprint.DroneType?,
+        artilleryOf: (String) -> Int
+    ): VanillaSaveData {
         val r = VanillaSaveReader(data)
         val out = VanillaSaveData()
 
@@ -180,11 +296,12 @@ object VanillaSaveParser {
             else -> Difficulty.HARD
         }
         // Score counters, written here by vanilla's FUN_00442460:
-        // ships defeated, beacons visited, scrap collected, unused.
+        // ships defeated, beacons visited, scrap collected, crew hired
+        // (starting crew included).
         out.scoreShipsDefeated = r.int()
         out.scoreBeaconsVisited = r.int()
         out.scoreScrapCollected = r.int()
-        r.int()
+        out.scoreCrewHired = r.int()
         out.shipName = r.string()
         out.blueprintName = r.string()
         out.sectorNumber = r.int() - 1
@@ -196,7 +313,7 @@ object VanillaSaveParser {
 
         val (roomTiles, doorCount) = layoutFor(out.blueprintName)
         trace?.invoke(r.pos, "beforeShip")
-        readShip(r, out.ship, roomTiles, doorCount)
+        readShip(r, out.ship, roomTiles, doorCount, artilleryOf(out.blueprintName))
 
         trace?.invoke(r.pos, "afterShip/beforeCargo")
         repeat(r.int()) { out.cargo.add(r.string()) }
@@ -214,14 +331,14 @@ object VanillaSaveParser {
         r.int() // wait_event_seed
         r.string() // unknown_epsilon
         r.bool() // sector_hazard_visible
-        r.bool() // flagship visible
-        r.int() // flagship hop
-        r.bool() // flagship moving
-        r.bool() // flagship retreating
-        r.int() // flagship base turns
+        out.flagshipVisible = r.bool()
+        out.flagshipHop = r.int()
+        out.flagshipMoving = r.bool()
+        out.flagshipRetreating = r.bool()
+        out.flagshipBaseTurns = r.int()
 
         trace?.invoke(r.pos, "afterBaseTurns/beforeRoute")
-        repeat(r.int()) { r.bool() } // route flags
+        repeat(r.int()) { out.sectorRoute.add(r.bool()) }
         r.int() // sector_number (duplicate)
         trace?.invoke(r.pos, "afterSectorNumber/beforeBeaconCount")
         out.hiddenCrystalWorld = r.bool()
@@ -288,16 +405,221 @@ object VanillaSaveParser {
         // the mu int), matching VanillaSaveFormat.TEMPLATE_TAIL's
         // convention.
         out.tail = data.copyOfRange(r.pos, data.size)
+
+        out.flagshipStage = readFlagshipStage(data)
+
+        // The encounter and the nearby ship, in the same layout as the
+        // player's (FTL Profile Editor's SavedGameParser). Best effort: a
+        // save it can't be read from still loads, just without the ship's state.
+        try {
+            readNearbyShip(r, out, layoutFor, droneTypeOf, artilleryOf)
+        } catch (e: Exception) {
+            trace?.invoke(r.pos, "nearbyError: $e")
+            out.nearbyShip = null
+        }
         return out
     }
 
-    private fun readShip(r: VanillaSaveReader, ship: VanillaSaveData.ShipData, roomTiles: List<Int>, doorCount: Int) {
+    private fun readNearbyShip(
+        r: VanillaSaveReader, out: VanillaSaveData, layoutFor: (String) -> Pair<List<Int>, Int>,
+        droneTypeOf: (String) -> DroneBlueprint.DroneType?,
+        artilleryOf: (String) -> Int
+    ) {
+        r.int() // unknown_mu
+        // The encounter: the ship event's seed, the surrender, escape,
+        // destroyed, dead crew, got away and last event ids, an unknown int,
+        // the text, the affected crew seed and the choices made
+        out.eventShipSeed = r.int()
+        repeat(6) { r.string() }
+        out.eventDone = r.int() != 0
+        out.eventText = r.string()
+        r.int()
+        val choices = r.int()
+        check(choices in 0..64) { "bad encounter" }
+        out.eventChoices = List(choices) { r.int() }
+
+        if (r.bool()) readNearbyShipItself(r, out, layoutFor, artilleryOf)
+
+        // The environment, the projectiles in flight, then each ship's extended info.
+        try {
+            out.redGiant = r.bool()
+            out.pulsar = r.bool()
+            out.pds = r.bool()
+            r.int() // vulnerable ships
+            out.asteroids = r.bool()
+            if (out.asteroids) repeat(5) { r.int() } // asteroid field
+            repeat(3) { r.int() } // solar flare fade, havoc, PDS ticks
+            out.projectiles = VanillaProjectiles.read(r)
+            if (!readExtendedShipInfo(r, out.ship, droneTypeOf)) return
+            out.nearbyShip?.let { readExtendedShipInfo(r, it, droneTypeOf) }
+        } catch (e: Exception) {
+            trace?.invoke(r.pos, "extendedInfoError: $e")
+        }
+    }
+
+    /**
+     * A ship's extended info: false if it has something that isn't read yet,
+     * so what follows can't be found.
+     */
+    private fun readExtendedShipInfo(
+        r: VanillaSaveReader, ship: VanillaSaveData.ShipData, droneTypeOf: (String) -> DroneBlueprint.DroneType?
+    ): Boolean {
+        for (drone in ship.drones) {
+            trace?.invoke(r.pos, "dronePod:${drone.name}")
+            val deployed = r.bool()
+            val armed = r.bool()
+            drone.combatPod = readDronePod(r, droneTypeOf(drone.name) ?: return false)
+                ?.takeIf { deployed && armed }
+        }
+        if ((ship.systems["hacking"]?.capacity ?: 0) > 0) {
+            trace?.invoke(r.pos, "hackingState")
+            val state = VanillaSaveData.HackingState()
+            state.targetSystem = r.int()
+            state.probeLaunched = r.int() != 0
+            val podVisible = r.bool()
+            state.targeting = r.int() != 0
+            state.pulseTicks = r.int()
+            state.pulseGoalTicks = r.int()
+            state.noProbe = r.int() != 0
+            readHackingPod(r, state, podVisible)
+            ship.hacking = state
+        }
+        if ((ship.systems["mind"]?.capacity ?: 0) > 0) {
+            ship.mindTicks = r.int()
+            ship.mindGoal = r.int()
+        }
+        if ((ship.systems["weapons"]?.capacity ?: 0) > 0) {
+            val count = r.int()
+            check(count == ship.weapons.size) { "weapon modules" }
+            val modules = List(count) { VanillaWeaponQueues.read(r) }
+            ship.weaponModules.addAll(modules)
+            ship.weaponCharge.clear()
+            ship.weaponCharge += modules.map { it.ticks }
+        }
+        for (artillery in ship.artillery) {
+            val charge = VanillaWeaponQueues.read(r)
+            artillery.artilleryModule = charge
+            if (charge.goal > 0) {
+                artillery.artilleryCharge = (charge.ticks.toFloat() / charge.goal).coerceIn(0f, 1f)
+            }
+        }
+        return r.int() == 0 // drones without a system aren't read yet
+    }
+
+    private fun readHackingPod(r: VanillaSaveReader, state: VanillaSaveData.HackingState, visible: Boolean) {
+        val deathTimer = r.int()
+        state.flightSpace = r.int()
+        val destination = r.int()
+        state.flightPosition = ConstFPoint(r.int() / 1000f, r.int() / 1000f)
+        repeat(24) { r.int() } // The rest of the SpaceDrone fields.
+        val dying = r.bool() || deathTimer > 0
+        repeat(6) { r.int() } // The rest of the death animation.
+        state.attachPosition = ConstFPoint(r.int() / 1000f, r.int() / 1000f)
+        val arrived = r.bool()
+        val finishedSetup = r.bool()
+        repeat(14) { r.int() } // Landing and extension animations.
+
+        // Old PW+ exports had a visible, attached probe but an all-zero pod.
+        val hasPosition = state.flightPosition.xf != 0f || state.flightPosition.yf != 0f
+        state.isFlying = visible && !dying && !arrived && !finishedSetup && hasPosition && destination in 0..1
+        state.probeLanded = visible && !dying && !state.isFlying
+    }
+
+    /** A drone's flight state (see VanillaSaveWriter.writeDronePod). */
+    private fun readDronePod(r: VanillaSaveReader, type: DroneBlueprint.DroneType): VanillaSaveData.CombatPod? {
+        fun skipAnim() {
+            r.bool(); r.bool()
+            repeat(5) { r.int() }
+        }
+
+        when (type) {
+            DroneBlueprint.DroneType.REPAIR, DroneBlueprint.DroneType.BATTLE -> return null
+            else -> {}
+        }
+        val mourning = r.int()
+        val space = r.int()
+        r.int() // Destination space.
+        val position = ConstFPoint(r.int() / 1000f, r.int() / 1000f)
+        r.int(); r.int() // Previous position.
+        val waypoint = ConstFPoint(r.int() / 1000f, r.int() / 1000f)
+        repeat(20) { r.int() }
+        skipAnim()
+        when (type) {
+            DroneBlueprint.DroneType.BOARDER -> repeat(9) { r.int() }
+            DroneBlueprint.DroneType.HACKING -> {
+                repeat(4) { r.int() }
+                repeat(2) { skipAnim() }
+            }
+            DroneBlueprint.DroneType.COMBAT, DroneBlueprint.DroneType.SHIP_REPAIR -> repeat(5) { r.int() }
+            DroneBlueprint.DroneType.SHIELD -> r.int()
+            else -> {}
+        }
+        return VanillaSaveData.CombatPod(space, position,
+            waypoint.takeIf { it.xf in -800f..800f && it.yf in -800f..800f }).takeIf {
+            type == DroneBlueprint.DroneType.COMBAT && mourning == 0 && space in 0..1 &&
+                position.xf in -800f..800f && position.yf in -800f..800f
+        }
+    }
+
+    private fun readNearbyShipItself(
+        r: VanillaSaveReader, out: VanillaSaveData, layoutFor: (String) -> Pair<List<Int>, Int>,
+        artilleryOf: (String) -> Int
+    ) {
+        out.nearbyShipIsFlagship = r.bool()
+        val start = r.pos
+        val blueprint = r.string()
+        r.seek(start)
+        val (tiles, doors) = layoutFor(blueprint)
+        val ship = VanillaSaveData.ShipData()
+        trace?.invoke(r.pos, "nearbyShipStart")
+        readShip(r, ship, tiles, doors, artilleryOf(blueprint))
+        out.nearbyShip = ship
+        trace?.invoke(r.pos, "nearbyShipEnd")
+
+        val ai = VanillaSaveData.NearbyShipAI()
+        ai.surrendered = r.bool()
+        ai.escaping = r.bool()
+        ai.destroyed = r.bool()
+        ai.surrenderThreshold = r.int()
+        ai.escapeThreshold = r.int()
+        ai.escapeTicks = r.int()
+        ai.stalemateTriggered = r.bool()
+        ai.stalemateTicks = r.int()
+        ai.boardingAttempts = r.int()
+        ai.boardersNeeded = r.int()
+        out.nearbyAI = ai
+    }
+
+    /**
+     * The flagship's stage (1-3), from the block that ends the file: the
+     * stage, three ints, then the previous occupancy of its rooms (a count
+     * and that many ints). Read from the end, so the variable-length tail
+     * before it doesn't need modelling. 1 if it doesn't look right.
+     */
+    private fun readFlagshipStage(data: ByteArray): Int {
+        fun intAt(pos: Int) = (data[pos].toInt() and 0xFF) or ((data[pos + 1].toInt() and 0xFF) shl 8) or
+                ((data[pos + 2].toInt() and 0xFF) shl 16) or ((data[pos + 3].toInt() and 0xFF) shl 24)
+        val end = data.size
+        for (count in 0..60) {
+            val countPos = end - 4 * (count + 1)
+            val stagePos = countPos - 4 * 3
+            if (stagePos < 0) break
+            if (intAt(countPos) != count) continue
+            val stage = intAt(stagePos)
+            if (stage in 1..3) return stage
+        }
+        return 1
+    }
+
+    private fun readShip(
+        r: VanillaSaveReader, ship: VanillaSaveData.ShipData, roomTiles: List<Int>, doorCount: Int, artilleryCount: Int
+    ) {
         ship.blueprint = r.string()
         ship.name = r.string()
         ship.gfx = r.string()
 
         repeat(r.int()) { r.string(); r.string() } // starting crew (hangar display)
-        r.bool() // hostile
+        ship.hostile = r.bool()
         ship.ftlProgressTicks = r.int()
         r.bool() // jumping
         r.int() // jump anim ticks
@@ -316,22 +638,26 @@ object VanillaSaveParser {
         ship.reactor = r.int()
 
         for ((slotName, _) in VanillaSaveFormat.SYSTEM_SLOTS) {
-            val sys = VanillaSaveData.VanillaSystem()
-            sys.capacity = r.int()
-            if (sys.capacity > 0) {
-                sys.power = r.int()
-                sys.damaged = r.int()
-                sys.ion = r.int()
-                sys.deionisationTicks = r.int()
-                sys.repairProgress = r.int()
-                sys.damageProgress = r.int()
-                r.int() // battery power
-                sys.hackLevel = r.int()
-                sys.hacked = r.bool()
-                sys.tempCapacityCap = r.int()
-                sys.tempCapacityLoss = r.int()
-                sys.tempCapacityDivisor = r.int()
-                ship.systems[slotName] = sys
+            // A slot per system, but each artillery gun is a system
+            repeat(if (slotName == "artillery") artilleryCount.coerceAtLeast(1) else 1) {
+                val sys = VanillaSaveData.VanillaSystem()
+                sys.capacity = r.int()
+                if (sys.capacity > 0) {
+                    sys.power = r.int()
+                    sys.damaged = r.int()
+                    sys.ion = r.int()
+                    sys.deionisationTicks = r.int()
+                    sys.repairProgress = r.int()
+                    sys.damageProgress = r.int()
+                    r.int() // battery power
+                    sys.hackLevel = r.int()
+                    sys.hacked = r.bool()
+                    sys.tempCapacityCap = r.int()
+                    sys.tempCapacityLoss = r.int()
+                    sys.tempCapacityDivisor = r.int()
+                    ship.systems.putIfAbsent(slotName, sys)
+                    if (slotName == "artillery") ship.artillery += sys
+                }
             }
         }
 
@@ -347,7 +673,7 @@ object VanillaSaveParser {
 
         // Shields info (always present)
         ship.shieldsActive = r.int()
-        r.int() // energy shield layers
+        ship.superShield = r.int()
         ship.superShieldMax = r.int()
         ship.shieldsRechargeTicks = r.int()
         r.bool(); r.int() // drop anim
@@ -363,16 +689,18 @@ object VanillaSaveParser {
         }
 
         trace?.invoke(r.pos, "afterConditionals")
-        // Rooms: per room (o2, a, b) + 3 ints per tile; the tile values and
-        // a/b are transient state we don't consume. The oxygen percentage is
-        // kept (0-1 floats for the loader).
+        // Rooms: o2, then 3 ints per tile (fire health, ignition, extinguish
+        // progress), then the station's square and direction. The oxygen
+        // percentage (0-1 floats for the loader) and the fires are kept.
         ship.roomOxygen.clear()
-        for (tiles in roomTiles) {
+        for ((room, tiles) in roomTiles.withIndex()) {
             ship.roomOxygen.add(r.int() / 100f)
-            r.int(); r.int()
-            repeat(tiles) {
-                r.int(); r.int(); r.int()
+            repeat(tiles) { tile ->
+                val fireHealth = r.int()
+                r.int(); r.int()
+                if (fireHealth > 0) ship.fires += Triple(room, tile, fireHealth)
             }
+            r.int(); r.int()
         }
 
         trace?.invoke(r.pos, "afterRooms")
@@ -390,7 +718,7 @@ object VanillaSaveParser {
             val door = VanillaSaveData.VanillaDoor()
             door.maxHealth = r.int()
             door.health = r.int()
-            r.int() // nominal health
+            door.nominalHealth = r.int()
             door.open = r.bool()
             r.bool() // walking through
             r.int() // unknown
@@ -445,12 +773,12 @@ object VanillaSaveParser {
         crew.roomSquare = r.int()
         crew.isPlayer = r.bool()
         crew.cloneReady = r.int()
-        r.int() // death order
+        crew.deathOrder = r.int()
         val tintCount = r.int()
         val tints = ArrayList<Int>()
         repeat(tintCount) { tints.add(r.int()) }
         crew.colour = tints.getOrNull(1) ?: 0
-        r.bool() // mind controlled
+        crew.mindControlled = r.bool()
         crew.savedSquare = r.int()
         crew.savedRoom = r.int()
         // Skills are in vanilla slot order: pilot, engines, shields, weapons,
@@ -461,7 +789,7 @@ object VanillaSaveParser {
         }
         r.bool() // male
         repeat(5) { r.int() } // repairs, kills, evasions, jumps, masteries
-        r.int() // stun ticks
+        crew.stunTicks = r.int()
         r.int() // health boost
         r.int() // clonebay priority
         r.int() // damage boost

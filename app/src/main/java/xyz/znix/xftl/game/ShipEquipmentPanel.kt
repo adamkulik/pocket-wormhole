@@ -15,8 +15,12 @@ import xyz.znix.xftl.ui.Label
 import xyz.znix.xftl.ui.WidgetContainer
 import xyz.znix.xftl.weapons.AbstractWeaponBlueprint
 import xyz.znix.xftl.weapons.DroneBlueprint
+import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+// How far (window px) a finger must move before a pressed item is dragged
+private const val TOUCH_DRAG_THRESHOLD = 8
 
 /**
  * This contains the drag-and-drop equipment UI used in the equipment tab
@@ -62,6 +66,23 @@ class ShipEquipmentPanel(private val game: InGameState, val ship: Ship) {
     private val cargoButtons = ArrayList<Buttons.DragDropBlueprintButton>()
     private var sellButton: Button? = null // The box for selling and leaving behind items
 
+    /**
+     * Touch, sell UI: the slot tapped to show its item's description and
+     * the store's SELL button, as in the iOS port. Kept as the slot's
+     * position, since the slot buttons are rebuilt whenever the ship
+     * changes.
+     */
+    private var selectedSlotPos: IPoint? = null
+
+    private val selectedSlot: Buttons.DragDropBlueprintButton?
+        get() {
+            val pos = selectedSlotPos ?: return null
+            return (weaponButtons + droneButtons + augmentButtons + cargoButtons).firstOrNull { it.basePos == pos }
+        }
+
+    /** The item [sellSelected] would sell, or null. */
+    val selectedBlueprint: Blueprint? get() = selectedSlot?.blueprint
+
     private var draggingBlueprint: Buttons.DragDropBlueprintButton? = null
         set(value) {
             field = value
@@ -71,6 +92,19 @@ class ShipEquipmentPanel(private val game: InGameState, val ship: Ship) {
                 button.currentlyDraggedBlueprint = value?.blueprint
             }
         }
+
+    // On touch, a pressed item only becomes a drag once the finger moves:
+    // otherwise every tap would light up the slots it fits in and blank
+    // the info panel until the finger lifts, making them flash.
+    private var pressedBlueprint: Buttons.DragDropBlueprintButton? = null
+    private var pressPos: IPoint? = null
+
+    private fun startDrag(button: Buttons.DragDropBlueprintButton) {
+        if (PlatformSpecific.INSTANCE.isTouchUi)
+            pressedBlueprint = button
+        else
+            draggingBlueprint = button
+    }
 
     // Note: the buttons are first populated when the position is set
 
@@ -114,6 +148,9 @@ class ShipEquipmentPanel(private val game: InGameState, val ship: Ship) {
         }
     }
 
+    /** True while the store should show SELL for [selectedBlueprint]. */
+    val showsSellButton: Boolean get() = selectedBlueprint != null && draggingBlueprint == null
+
     fun drawDrag(g: Graphics) {
         // Draw the dragged bit of equipment above everything else
         draggingBlueprint?.drawDrag(g)
@@ -144,7 +181,7 @@ class ShipEquipmentPanel(private val game: InGameState, val ship: Ship) {
                 { it is AbstractWeaponBlueprint },
                 weapon?.type
             ) {
-                draggingBlueprint = button
+                startDrag(button)
             }
             buttons += button
             weaponButtons += button
@@ -165,7 +202,7 @@ class ShipEquipmentPanel(private val game: InGameState, val ship: Ship) {
                 // Use a separate variable so we can use the button in it's callback.
                 lateinit var button: Buttons.DragDropBlueprintButton
                 button = Buttons.DragDropBlueprintButton(buttonPos, game, images, { it is DroneBlueprint }, drone) {
-                    draggingBlueprint = button
+                    startDrag(button)
                 }
                 buttons += button
                 droneButtons += button
@@ -186,7 +223,7 @@ class ShipEquipmentPanel(private val game: InGameState, val ship: Ship) {
                 buttonPos, game, null, size,
                 { it is AugmentBlueprint },
                 augment,
-                { draggingBlueprint = button }
+                { startDrag(button) }
             ) {
                 override fun draw(g: Graphics) {
                     // Draw the empty box
@@ -261,7 +298,7 @@ class ShipEquipmentPanel(private val game: InGameState, val ship: Ship) {
                 buttonPos, game, base,
                 { it !is AugmentBlueprint },
                 blueprint,
-                { draggingBlueprint = button }) {
+                { startDrag(button) }) {
 
                 // Change the card image depending on our contents
                 override val image: ButtonImageSet
@@ -301,7 +338,11 @@ class ShipEquipmentPanel(private val game: InGameState, val ship: Ship) {
 
             sellBoxLocalPos = sellBoxPlacer?.invoke(sellButton!!.size) ?: ConstPoint(-275, 107)
 
-            buttons += sellButton!!
+            // Touch sells with the store's SELL button instead, like the
+            // iOS port, which has no sell box: keep it as the drop target
+            // sellSelected uses, but don't show it or take drops.
+            if (!PlatformSpecific.INSTANCE.isTouchUi)
+                buttons += sellButton!!
         }
 
         for (button in buttons) {
@@ -319,6 +360,15 @@ class ShipEquipmentPanel(private val game: InGameState, val ship: Ship) {
             button.update(x, y)
         }
 
+        val pressed = pressedBlueprint
+        val start = pressPos
+        if (pressed != null && start != null &&
+            (abs(x - start.x) > TOUCH_DRAG_THRESHOLD || abs(y - start.y) > TOUCH_DRAG_THRESHOLD)
+        ) {
+            pressedBlueprint = null
+            draggingBlueprint = pressed
+        }
+
         // If we're dragging a blueprint around, update it.
         draggingBlueprint?.dragPosition = ConstPoint(x, y)
     }
@@ -332,6 +382,22 @@ class ShipEquipmentPanel(private val game: InGameState, val ship: Ship) {
      */
     fun buttonAt(x: Int, y: Int): Button? = buttons.firstOrNull { it.contains(x, y) }
 
+    /** Select the item at a (panel-space) tap for [sellSelected], or clear it. */
+    fun selectForSale(x: Int, y: Int) {
+        val slot = buttonAt(x, y) as? Buttons.DragDropBlueprintButton
+        selectedSlotPos = slot?.takeIf { it.blueprint != null }?.basePos
+    }
+
+    /** Sell the item picked by [selectForSale], as dropping it on the sell box does. */
+    fun sellSelected() {
+        val slot = selectedSlot ?: return
+        val sellBox = sellButton ?: return
+        selectedSlotPos = null
+
+        if (slot.blueprint != null)
+            moveBlueprint(slot, sellBox)
+    }
+
     fun mouseClick(button: Int, x: Int, y: Int) {
         // Copied from Window.
         // Mouse clicking may change the buttons array (eg in the store
@@ -339,10 +405,12 @@ class ShipEquipmentPanel(private val game: InGameState, val ship: Ship) {
         for (btn in ArrayList(buttons)) {
             btn.mouseDown(button, x, y)
         }
+        pressPos = ConstPoint(x, y)
     }
 
     @Suppress("UNUSED_PARAMETER")
     fun mouseReleased(button: Int, x: Int, y: Int) {
+        pressedBlueprint = null
         if (draggingBlueprint != null)
             dropBlueprint()
     }
@@ -352,11 +420,12 @@ class ShipEquipmentPanel(private val game: InGameState, val ship: Ship) {
         if (draggingBlueprint != null)
             return null
 
+        // On touch, the tapped item stays shown once the finger is on SELL
         val hoveredButton = buttons.firstOrNull { it.hovered }
         if (hoveredButton !is Buttons.DragDropBlueprintButton)
-            return null
+            return selectedBlueprint
 
-        return hoveredButton.blueprint
+        return hoveredButton.blueprint ?: selectedBlueprint
     }
 
     fun drawInfoPanel(infoPanel: InfoPanel) {
@@ -374,6 +443,18 @@ class ShipEquipmentPanel(private val game: InGameState, val ship: Ship) {
         drag.dragPosition = null
         draggingBlueprint = null
 
+        // Find the blueprint the user is trying to drop the item into
+        val hovered = buttons.firstOrNull { it.hovered } ?: return
+
+        // Moving an item elsewhere drops the selection (a tap picks the
+        // item up and puts it back in the same slot, keeping it)
+        if (hovered != drag)
+            selectedSlotPos = null
+
+        moveBlueprint(drag, hovered)
+    }
+
+    private fun moveBlueprint(drag: Buttons.DragDropBlueprintButton, hovered: Button) {
         data class SlotAccess(
             val get: () -> Blueprint?,
             val set: (Blueprint?) -> Unit
@@ -457,9 +538,6 @@ class ShipEquipmentPanel(private val game: InGameState, val ship: Ship) {
 
             return null
         }
-
-        // Find the blueprint the user is trying to drop the item into
-        val hovered = buttons.firstOrNull { it.hovered } ?: return
 
         // Get access to where this blueprint is being dragged to and from
         val src = getAccess(drag) ?: return

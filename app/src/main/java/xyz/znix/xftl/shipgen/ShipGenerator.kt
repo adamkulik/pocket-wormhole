@@ -34,12 +34,19 @@ class ShipGenerator(val df: Datafile, val bp: BlueprintManager) {
             println("Generating ship from spec '${spec.name}' with seed $seedStr")
         }
 
-        val shipBlueprint = (spec.autoBlueprint.resolve(rand) as LazyShipBlueprint).real
+        val shipBlueprint = pickBlueprint(spec, effectiveSector.coerceAtLeast(0), rand).real
         val elem = shipBlueprint.loadElem()
 
         val ship = Ship(shipBlueprint, sys, null, spec, null)
         ship.generationSeed = effectiveSeed
         ship.loadDefaultContents()
+
+        // Enemies get one more hull point per sector, one fewer on easy
+        // (like everything else here, easy is a sector behind). Measured in
+        // vanilla with a 9HP REBEL_FAT: 9/11/13/16 in sectors 1/3/5/8 on both
+        // normal and hard, 8/10/12/15 on easy.
+        ship.hullBonus = effectiveSector
+        ship.health = ship.maxHealth
 
         ship.escapeHealth = spec.escapeHealth?.pick(rand) ?: 0
         ship.surrenderHealth = spec.surrenderHealth?.pick(rand) ?: 0
@@ -117,7 +124,8 @@ class ShipGenerator(val df: Datafile, val bp: BlueprintManager) {
         // Pick the power for each category:
         var offensivePower = (effectiveSector + 1).coerceAtLeast(1)
         var defensivePower = (effectiveSector + 2).coerceAtLeast(1)
-        var generalPower = ((effectiveSector + 1) / 2).coerceAtLeast(1)
+        // 1/1/1/2/2/2/3/3 in sectors 1-8 on normal (see the Reddit post's table)
+        var generalPower = (effectiveSector / 3 + 1).coerceAtLeast(1)
 
         fun subtractPower(category: SystemCategory, power: Int) = when (category) {
             SystemCategory.OFFENSIVE -> offensivePower -= power
@@ -128,8 +136,10 @@ class ShipGenerator(val df: Datafile, val bp: BlueprintManager) {
         if (difficulty == Difficulty.HARD)
             generalPower++
 
-        // Place the optional systems
-        val optionalSystemChance = (sector * 10 + when (difficulty) {
+        // Place the optional systems: 20% plus 10% per sector on normal, 10%
+        // more on hard and 10% less on easy - 20% less with easy's sector
+        // delay, but never below 10%.
+        val optionalSystemChance = (effectiveSector * 10 + when (difficulty) {
             Difficulty.EASY -> 10
             Difficulty.NORMAL -> 20
             Difficulty.HARD -> 30
@@ -147,16 +157,18 @@ class ShipGenerator(val df: Datafile, val bp: BlueprintManager) {
             // Install the system
             system.room.setSystem(system)
 
-            // Add a power cost for adding this system.
+            // Add a power cost for adding this system: weapons, drones and
+            // the teleporter take one bar from the offensive budget, anything
+            // else (artillery included) two from the general one, one on hard.
             // Don't check the current power here, it's allowed to go negative.
             val systemInstance = system.room.system!!
-            val category = getSystemCategory(systemInstance)
-            val basePowerUse = when {
-                category == SystemCategory.OFFENSIVE && systemInstance !is Artillery -> 1
-                difficulty == Difficulty.HARD -> 1
-                else -> 2
+            when {
+                systemInstance is Weapons || systemInstance is Drones || systemInstance is Teleporter ->
+                    subtractPower(SystemCategory.OFFENSIVE, 1)
+
+                difficulty == Difficulty.HARD -> subtractPower(SystemCategory.GENERAL, 1)
+                else -> subtractPower(SystemCategory.GENERAL, 2)
             }
-            subtractPower(category, basePowerUse)
         }
 
         // Make sure each system has at least one power
@@ -266,6 +278,12 @@ class ShipGenerator(val df: Datafile, val bp: BlueprintManager) {
             }
         }
 
+        // Vanilla enemies always have exactly enough reactor power to power
+        // all their systems (FTL wiki, Ship: "Enemy power"). Counting it up
+        // as we went missed the bars the blueprint and the optional systems
+        // start with, leaving them a bar or two short.
+        ship.purchasedReactorPower = ship.systems.filterIsInstance<MainSystem>().sumOf { it.energyLevels }
+
         // Spawn the weapons in. Again, see the linked Reddit post near
         // the top of the function, as it explains what this is doing.
         val weaponList = parseWeaponsList(elem)
@@ -291,9 +309,9 @@ class ShipGenerator(val df: Datafile, val bp: BlueprintManager) {
                 if (it.power > remainingPower)
                     return@filter false
 
-                // We can't use all the remaining power, except for
-                // with a one-power weapon.
-                if (it.power == remainingPower && it.power != 1)
+                // A single weapon can't use all the system's power, except
+                // for a one-power weapon.
+                if (it.power >= weaponSystem.energyLevels && it.power != 1)
                     return@filter false
 
                 // Don't start with one-power weapons
@@ -301,7 +319,7 @@ class ShipGenerator(val df: Datafile, val bp: BlueprintManager) {
                     return@filter false
 
                 // This weapon must use >25% of the remaining power
-                if (it.power < remainingPower / 4f)
+                if (it.power <= remainingPower / 4f)
                     return@filter false
 
                 // Pick weapons such that we can:
@@ -437,6 +455,20 @@ class ShipGenerator(val df: Datafile, val bp: BlueprintManager) {
     }
 
     /**
+     * Pick the ship's blueprint from the spec's list, out of the ones whose
+     * minSector/maxSector allow the (zero-indexed, a sector behind on easy)
+     * sector, or out of all of them if none do - as vanilla does. Duplicate
+     * entries in the list keep their weight.
+     */
+    private fun pickBlueprint(spec: EnemyShipSpec, sector: Int, rand: Random): LazyShipBlueprint {
+        val all = spec.autoBlueprint.list().map { it as LazyShipBlueprint }
+        val allowed = all.filter {
+            (it.minSector ?: 0) <= sector && sector <= (it.maxSector ?: Int.MAX_VALUE)
+        }
+        return allowed.ifEmpty { all }.random(rand)
+    }
+
+    /**
      * Pick the upper limit for the amount of power given a system can start with.
      *
      * The [effectiveSector] is the sector number with -1 applied for easy (this
@@ -469,7 +501,7 @@ class ShipGenerator(val df: Datafile, val bp: BlueprintManager) {
             difficulty == Difficulty.EASY -> 1
 
             // Normal/hard is 1, rising to 2 on sector 3 (id=2 when zero-indexed)
-            effectiveSector < 3 - 1 -> 2
+            effectiveSector < 3 - 1 -> 1
             else -> 2
         }
 
@@ -554,6 +586,7 @@ class EnemyShipSpec(elem: Element, bp: BlueprintManager, ev: EventManager) {
     val destroyed: IEvent? by loadEvent(elem, ev, name, "destroyed")
     val deadCrew: IEvent? by loadEvent(elem, ev, name, "deadCrew")
     val gotaway: IEvent? by loadEvent(elem, ev, name, "gotaway")
+
 
     // Two ships (TUTORIAL_PIRATE and IMPOSSIBLE_PIRATE) have 'blueprint' attributes instead. While it's
     // unlikely we'll care about them for a long time (if ever), it's nice to load all the ships without

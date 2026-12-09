@@ -10,6 +10,7 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.egl.EGLDisplay
 import android.opengl.GLSurfaceView
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -32,6 +33,8 @@ class MainActivity : Activity() {
     private lateinit var input: AndroidInput
 
     private var awaitingPicker = false
+    private var updater: Updater? = null
+    private var saveFolderSync: SaveFolderSync? = null
     private var gameStarted = false
 
     @SuppressLint("SetTextI18n")
@@ -115,8 +118,16 @@ class MainActivity : Activity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == SaveFolderSync.REQUEST_FOLDER) {
+            saveFolderSync?.folderPicked(resultCode, data)
+            return
+        }
         if (requestCode == REQUEST_EXPORT_SAVE || requestCode == REQUEST_IMPORT_SAVE) {
             handleSaveTransferResult(requestCode, resultCode, data)
+            return
+        }
+        if (requestCode == REQUEST_IMPORT_MOD) {
+            handleModImportResult(resultCode, data)
             return
         }
         super.onActivityResult(requestCode, resultCode, data)
@@ -178,6 +189,17 @@ class MainActivity : Activity() {
         val view = GameSurfaceView(this, container, input)
         surfaceView = view
         xyz.znix.xftl.sys.AndroidPlatform.saveTransfer = saveTransfer
+        xyz.znix.xftl.sys.AndroidPlatform.modImport = modImport
+        val sync = SaveFolderSync(this)
+        saveFolderSync = sync
+        xyz.znix.xftl.sys.AndroidPlatform.saveSync = sync
+        sync.onResume()
+        val updater = Updater(this)
+        this.updater = updater
+        if (updater.available) {
+            xyz.znix.xftl.sys.AndroidPlatform.updates = updater
+            updater.checkOnStart()
+        }
         root.addView(view, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
@@ -187,6 +209,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        saveFolderSync?.onPause()
 
         // GitHub issues #96/#94: losing focus must never leave an unpaused
         // battlefield, nor a mixer running into static. Request the pause
@@ -203,6 +226,13 @@ class MainActivity : Activity() {
 
         surfaceView?.onResume()
         org.lwjgl.openal.SoftAL.get().resumeOutput()
+        updater?.onResume()
+        saveFolderSync?.onResume()
+    }
+
+    override fun onDestroy() {
+        saveFolderSync?.close()
+        super.onDestroy()
     }
 
     @Deprecated("Deprecated in Java")
@@ -282,12 +312,14 @@ class MainActivity : Activity() {
      * EXPORT SAVE / IMPORT SAVE buttons).
      */
     private val saveTransfer = object : xyz.znix.xftl.sys.PlatformSpecific.SaveTransfer {
-        override fun exportSave(bytes: ByteArray) {
+        override fun exportSave(bytes: ByteArray) = exportFile(bytes, "continue.sav")
+
+        override fun exportFile(bytes: ByteArray, fileName: String) {
             pendingExportBytes = bytes
             val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "application/octet-stream"
-                putExtra(Intent.EXTRA_TITLE, "continue.sav")
+                putExtra(Intent.EXTRA_TITLE, fileName)
             }
             runOnUiThread { startActivityForResult(intent, REQUEST_EXPORT_SAVE) }
         }
@@ -338,11 +370,74 @@ class MainActivity : Activity() {
         }
     }
 
+    private var importModCallback: ((String?, java.nio.file.Path?) -> Unit)? = null
+
+    /**
+     * Mod installation via the Storage Access Framework, offered to the
+     * engine through AndroidPlatform.modImport (the main menu's MODS panel):
+     * the mods folder is in the app's private storage, out of the user's reach.
+     */
+    private val modImport = object : PlatformSpecific.ModImport {
+        override fun pickMod(onResult: (String?, java.nio.file.Path?) -> Unit) {
+            importModCallback = onResult
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }
+            runOnUiThread { startActivityForResult(intent, REQUEST_IMPORT_MOD) }
+        }
+
+        override fun restartGame() {
+            runOnUiThread {
+                val launch = packageManager.getLaunchIntentForPackage(packageName)
+                if (launch?.component != null)
+                    startActivity(Intent.makeRestartActivityTask(launch.component))
+                // Mods are applied while loading the datafile, so start a
+                // fresh process rather than just a fresh activity.
+                Runtime.getRuntime().exit(0)
+            }
+        }
+    }
+
+    private fun handleModImportResult(resultCode: Int, data: Intent?) {
+        val callback = importModCallback ?: return
+        importModCallback = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) {
+            surfaceView?.queueEvent { callback(null, null) } ?: callback(null, null)
+            return
+        }
+        thread {
+            val name = try {
+                contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                    if (it.moveToFirst()) it.getString(0) else null
+                }
+            } catch (e: Exception) {
+                null
+            } ?: uri.lastPathSegment ?: "mod.ftl"
+            // Copy it to a file rather than into memory: big mods
+            // (Multiverse's assets are ~700MB) don't fit in the heap.
+            val copy = try {
+                val tmp = java.io.File(cacheDir, "mod-import.tmp")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    tmp.outputStream().use { input.copyTo(it, 1 shl 16) }
+                    tmp.toPath()
+                }
+            } catch (e: Exception) {
+                android.util.Log.e(TAG, "Mod import read failed", e)
+                null
+            }
+            // Hand the file to the game thread.
+            surfaceView?.queueEvent { callback(name, copy) } ?: callback(name, copy)
+        }
+    }
+
     companion object {
         private const val TAG = "XFTL"
         private const val PICK_FTL_DAT = 4242
         private const val REQUEST_EXPORT_SAVE = 4243
         private const val REQUEST_IMPORT_SAVE = 4244
+        private const val REQUEST_IMPORT_MOD = 4245
     }
 }
 
