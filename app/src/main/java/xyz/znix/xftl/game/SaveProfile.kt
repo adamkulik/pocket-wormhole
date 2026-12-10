@@ -259,6 +259,11 @@ class SaveProfile private constructor() {
         fun createBlank(): SaveProfile {
             val profile = SaveProfile()
 
+            // Vanilla starts with Advanced Edition off until the player turns it
+            // on in the hangar (no dlcEnabled in settings.ini). Only new profiles:
+            // existing ones without the advancedEditionOff tag stay on.
+            profile.advancedEdition = false
+
             // Immediately save the empty profile, so there's at least something there.
             profile.dirty = true
 
