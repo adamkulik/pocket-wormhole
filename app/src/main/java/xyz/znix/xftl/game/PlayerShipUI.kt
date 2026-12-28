@@ -133,6 +133,21 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
      */
     private val systemsBarButtons = ArrayList<Button>()
 
+    /** The weapon slot buttons, by slot number, in bar space. */
+    private val weaponSlotButtons = ArrayList<Button>()
+
+    /**
+     * A left press on a weapon slot. The release decides what it was: a tap
+     * arms the weapon, a drag onto another slot swaps the two weapons
+     * (vanilla's drag-to-reorder, which also works in combat).
+     */
+    private class WeaponPress(val slot: Int, val start: ConstPoint) {
+        val current = Point(start.x, start.y)
+        var dragging = false
+    }
+
+    private var weaponPress: WeaponPress? = null
+
     /**
      * How much the systems strip is scaled up. 1 on desktop; on touch the
      * strip grows as far as the widest ship layout allows (see
@@ -507,6 +522,7 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
     fun updateButtons() {
         buttons.clear()
         systemsBarButtons.clear()
+        weaponSlotButtons.clear()
         computeSystemsBarScale()
         updatingButtons = true
 
@@ -625,6 +641,11 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
     fun mouseClick(button: Int, x: Int, y: Int, playerShipPosition: IPoint) {
         lastClickConsumedUi = false
         ambiguousCrewPick = null
+
+        // A press that a window took the release of must not stay pending.
+        // A touch long-press sends a right click while the left press is
+        // still held: the long-press wins, so the release must not arm.
+        weaponPress = null
 
         // Touch variant: the square button beside the box of every selected
         // crystal (activateLockdown self-guards on readiness). Returning
@@ -790,6 +811,14 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
         currentWindow?.let { win ->
             win.mouseReleased(button, x, y)
             return
+        }
+
+        if (button == Input.MOUSE_LEFT_BUTTON) {
+            weaponPress?.let { press ->
+                weaponPress = null
+                releaseWeaponPress(press, x, y)
+                return
+            }
         }
 
         // Issue #11: releasing a drawn beam path fires the beam, like
@@ -1030,10 +1059,61 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
      * the targeting UI would stay stuck on after arriving.
      */
     fun onJump() {
+        weaponPress = null
+        cancelWeaponTargeting()
+        game.clickEvent = null
+    }
+
+    private fun cancelWeaponTargeting() {
         targetingSelectedWeapon = null
         selectWeaponClickEvent = null
         beamTargeting = null
-        game.clickEvent = null
+    }
+
+    private fun trackWeaponPress(x: Int, y: Int) {
+        val press = weaponPress ?: return
+        val (bx, by) = toBarSpace(x, y)
+        press.current.set(bx, by)
+
+        val dx = bx - press.start.x
+        val dy = by - press.start.y
+        if (dx * dx + dy * dy > WEAPON_DRAG_SLOP * WEAPON_DRAG_SLOP)
+            press.dragging = true
+    }
+
+    /** Draws the dragged weapon's slot under the pointer, in bar space. */
+    private fun drawDraggedWeapon(g: Graphics) {
+        val press = weaponPress ?: return
+        if (!press.dragging)
+            return
+        val button = weaponSlotButtons.getOrNull(press.slot) ?: return
+
+        g.pushTransform()
+        g.translate((press.current.x - press.start.x).f, (press.current.y - press.start.y).f)
+        button.draw(g)
+        g.popTransform()
+    }
+
+    private fun releaseWeaponPress(press: WeaponPress, x: Int, y: Int) {
+        val (bx, by) = toBarSpace(x, y)
+        val target = weaponSlotButtons.indexOfFirst { it.contains(bx, by) }
+
+        // A finger wobbles: a drag that ends on its own slot is still a tap.
+        if (!press.dragging || target == press.slot) {
+            weaponHotkeyPressed(press.slot, false, isCtrlDown())
+            return
+        }
+
+        val weapons = ship.weapons ?: return
+        if (target == -1 || weapons.isHackActive)
+            return
+
+        // The armed weapon's click listener holds its slot number, which the swap makes stale.
+        if (game.clickEvent === selectWeaponClickEvent)
+            game.clickEvent = null
+        cancelWeaponTargeting()
+
+        weapons.swapWeapons(press.slot, target)
     }
 
     /**
@@ -1160,6 +1240,7 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
         for (button in systemsBarButtons) {
             button.draw(g)
         }
+        drawDraggedWeapon(g)
         g.popTransform()
 
         // Draw the crew selection rectangle, if appropriate - in screen
@@ -1373,6 +1454,21 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
                     override val isBeingHacked: Boolean get() = ship.weapons!!.isHackActive
                     override val droneCooldownProgress: Float? get() = null
                     override val tooltip: ITooltipProvider? get() = weapon?.weaponBarTooltip
+
+                    init {
+                        weaponSlotButtons += this
+                    }
+
+                    override fun mouseDown(button: Int, x: Int, y: Int): Boolean {
+                        if (button != Input.MOUSE_LEFT_BUTTON || weapon == null)
+                            return super.mouseDown(button, x, y)
+                        if (!contains(x, y) || mouseObstructed)
+                            return false
+
+                        // The click waits for the release, see mouseUp.
+                        weaponPress = WeaponPress(i, ConstPoint(x, y))
+                        return true
+                    }
 
                     override fun click(button: Int) {
                         when (button) {
@@ -2346,6 +2442,7 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
             autofireArmMode = false
 
         mousePos.set(x, y)
+        trackWeaponPress(x, y)
 
         pauseWindow?.let { win ->
             win.updateUI(x, y)
@@ -3272,6 +3369,9 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
          * room-selection mode (see [crewEnlargeScale]).
          */
         const val ENLARGED_CREW_SCALE = 2f
+
+        /** How far (bar-space pixels) a weapon press moves before it becomes a drag. */
+        const val WEAPON_DRAG_SLOP = 10
 
         /**
          * The diagonal distance (squared) that the crew selection box has to be before it appears. If the
