@@ -112,12 +112,9 @@ public class AndroidImageData implements LoadableImageData {
         height = decoder.getHeight();
         hasAlpha = decoder.hasAlpha() || decoder.decideTextureFormat(PNGDecoder.RGBA).isHasAlpha();
 
-        // Decode into a tightly-packed RGBA buffer first
-        ByteBuffer packed = ByteBuffer.allocateDirect(width * height * 4);
-        decoder.decode(packed, width * 4, PNGDecoder.RGBA);
-        packed.flip();
-
-        fromPackedRgba(packed, width, height);
+        allocatePaddedBuffer();
+        decoder.decode(imageData, texWidth * 4, PNGDecoder.RGBA);
+        imageData.clear();
     }
 
     private void loadBitmap(byte[] data) {
@@ -132,48 +129,32 @@ public class AndroidImageData implements LoadableImageData {
         int[] pixels = new int[width * height];
         bmp.getPixels(pixels, 0, width, 0, 0, width, height);
 
-        ByteBuffer packed = ByteBuffer.allocateDirect(width * height * 4);
+        allocatePaddedBuffer();
+        byte[] row = new byte[width * 4];
         for (int y = height - 1; y >= 0; y--) {
             // BitmapFactory gives ARGB rows top-down; GL wants bottom-up
             // rows of RGBA, matching Slick's flipped=false behaviour.
             for (int x = 0; x < width; x++) {
                 int p = pixels[y * width + x];
-                packed.put((byte) ((p >> 16) & 0xFF));
-                packed.put((byte) ((p >> 8) & 0xFF));
-                packed.put((byte) (p & 0xFF));
-                packed.put((byte) ((p >> 24) & 0xFF));
+                row[x * 4] = (byte) (p >> 16);
+                row[x * 4 + 1] = (byte) (p >> 8);
+                row[x * 4 + 2] = (byte) p;
+                row[x * 4 + 3] = (byte) (p >> 24);
             }
+            imageData.position((height - 1 - y) * texWidth * 4);
+            imageData.put(row);
         }
-        packed.flip();
+        imageData.clear();
         bmp.recycle();
-
-        fromPackedRgba(packed, width, height);
     }
 
     /**
-     * Copies a tightly-packed width*height RGBA buffer into a power-of-two
-     * padded buffer (transparent padding), as Slick does.
+     * Allocates the RGBA buffer with power-of-two dimensions, as Slick does.
+     * The padding stays transparent, because a new buffer is zeroed.
      */
-    private void fromPackedRgba(ByteBuffer packed, int w, int h) {
-        texWidth = InternalTextureLoader.get2Fold(w);
-        texHeight = InternalTextureLoader.get2Fold(h);
-
+    private void allocatePaddedBuffer() {
+        texWidth = InternalTextureLoader.get2Fold(width);
+        texHeight = InternalTextureLoader.get2Fold(height);
         imageData = ByteBuffer.allocateDirect(texWidth * texHeight * 4);
-
-        for (int y = 0; y < h; y++) {
-            for (int x = 0; x < w; x++) {
-                imageData.put(packed.get());
-                imageData.put(packed.get());
-                imageData.put(packed.get());
-                imageData.put(packed.get());
-            }
-            // pad the rest of the row with transparent
-            for (int x = w; x < texWidth; x++) {
-                imageData.putInt(0);
-            }
-        }
-        // remaining rows stay zero (transparent)
-
-        imageData.flip();
     }
 }

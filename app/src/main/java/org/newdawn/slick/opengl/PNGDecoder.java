@@ -328,7 +328,11 @@ public class PNGDecoder {
         }
     }
 
+    // A bulk put of a whole line is much faster on Android than one put per
+    // byte into a direct buffer.
     private void copyRGBtoRGBA(ByteBuffer buffer, byte[] curLine) {
+        byte[] line = new byte[width * 4];
+        int out = 0;
         if (transPixel != null) {
             byte tr = transPixel[1];
             byte tg = transPixel[3];
@@ -341,13 +345,20 @@ public class PNGDecoder {
                 if (r == tr && g == tg && b == tb) {
                     a = 0;
                 }
-                buffer.put(r).put(g).put(b).put(a);
+                line[out++] = r;
+                line[out++] = g;
+                line[out++] = b;
+                line[out++] = a;
             }
         } else {
             for (int i = 1, n = curLine.length; i < n; i += 3) {
-                buffer.put(curLine[i]).put(curLine[i + 1]).put(curLine[i + 2]).put((byte) 0xFF);
+                line[out++] = curLine[i];
+                line[out++] = curLine[i + 1];
+                line[out++] = curLine[i + 2];
+                line[out++] = (byte) 0xFF;
             }
         }
+        buffer.put(line);
     }
 
     private void copyRGBtoBGRA(ByteBuffer buffer, byte[] curLine) {
@@ -413,25 +424,16 @@ public class PNGDecoder {
     }
 
     private void copyPALtoRGBA(ByteBuffer buffer, byte[] curLine) {
-        if (paletteA != null) {
-            for (int i = 1, n = curLine.length; i < n; i += 1) {
-                int idx = curLine[i] & 255;
-                byte r = palette[idx * 3 + 0];
-                byte g = palette[idx * 3 + 1];
-                byte b = palette[idx * 3 + 2];
-                byte a = paletteA[idx];
-                buffer.put(r).put(g).put(b).put(a);
-            }
-        } else {
-            for (int i = 1, n = curLine.length; i < n; i += 1) {
-                int idx = curLine[i] & 255;
-                byte r = palette[idx * 3 + 0];
-                byte g = palette[idx * 3 + 1];
-                byte b = palette[idx * 3 + 2];
-                byte a = (byte) 0xFF;
-                buffer.put(r).put(g).put(b).put(a);
-            }
+        byte[] line = new byte[width * 4];
+        int out = 0;
+        for (int i = 1, n = curLine.length; i < n; i += 1) {
+            int idx = curLine[i] & 255;
+            line[out++] = palette[idx * 3];
+            line[out++] = palette[idx * 3 + 1];
+            line[out++] = palette[idx * 3 + 2];
+            line[out++] = paletteA != null ? paletteA[idx] : (byte) 0xFF;
         }
+        buffer.put(line);
     }
 
     private void copyPALtoBGRA(ByteBuffer buffer, byte[] curLine) {
