@@ -10,6 +10,7 @@ import xyz.znix.xftl.math.Point
 import xyz.znix.xftl.rendering.Colour
 import xyz.znix.xftl.rendering.Graphics
 import xyz.znix.xftl.rendering.Image
+import xyz.znix.xftl.rendering.StandardTooltip
 import xyz.znix.xftl.sector.Beacon
 import xyz.znix.xftl.sector.Sector
 import xyz.znix.xftl.sys.Input
@@ -153,6 +154,13 @@ class JumpWindow(val game: InGameState, showSectorMap: () -> Unit, val jump: (Be
     private val fuelDistressFlashOn: Boolean get() = fuelDistressOn && fuelDistressFlashTimer < 0.5f
 
     var hovered: Beacon? = null
+
+    private val beaconTooltip = object : StandardTooltip(game) {
+        override fun getText(): String {
+            val beacon = hovered ?: return ""
+            return beaconTooltipKeys(beacon, getMapInfo(beacon)).joinToString("\n\n") { game.translator[it] }
+        }
+    }
 
     // Leave-crew confirmation (GitHub issue #98): vanilla asks "Are you
     // sure? Your crew is still aboard the enemy ship." (text_misc.xml
@@ -317,20 +325,14 @@ class JumpWindow(val game: InGameState, showSectorMap: () -> Unit, val jump: (Be
             drawBeaconLinesTo(g, hovered, Constants.BEACON_LINE_HOVER) { it != game.currentBeacon }
         }
 
-        val nextFleetPos = Point(sector.dangerZoneCentre)
-        nextFleetPos.x += sector.getFleetAdvanceFor(game.currentBeacon)
-
-        // Whether or not the ship is equipped with long-range scanners
-        val hasLRS = game.player.hasAugment(AugmentBlueprint.LONG_RANGE_SCANNERS)
-
         // Draw the beacons
         for (beacon in sector.beacons) {
             val centrePos = mapBase + beacon.pos
             val pos = centrePos + beaconOffset
 
-            val isNeighbour = neighbourVisSet.contains(beacon)
-            val showBasicInfo = beacon.visited || sector.mapRevealed || isNeighbour
-            val showAdvInfo = beacon.visited || sector.mapRevealed || (isNeighbour && hasLRS)
+            val info = getMapInfo(beacon)
+            val showBasicInfo = info.showBasicInfo
+            val showAdvInfo = info.showAdvInfo
 
             if (showAdvInfo && beacon.showsHazardIcon) {
                 beaconEnvironmentHazard.draw(pos.x - 5, pos.y - 5)
@@ -338,7 +340,7 @@ class JumpWindow(val game: InGameState, showSectorMap: () -> Unit, val jump: (Be
 
             // Draw the flashing background if this beacon
             // will be overtaken after this jump.
-            val willBeOvertaken = beacon.pos.distToSq(nextFleetPos) < Sector.DANGER_ZONE_RADIUS_SQUARED
+            val willBeOvertaken = info.willBeOvertaken
             if (willBeOvertaken && beacon.state != Beacon.State.OVERTAKEN) {
                 val baseTimer = (System.nanoTime() - flashTimerBase) / 1000000000f
                 val flashTimer = (baseTimer + beacon.overtakeFlashAnimationOffset).rem(2)
@@ -452,6 +454,23 @@ class JumpWindow(val game: InGameState, showSectorMap: () -> Unit, val jump: (Be
                 noFuelImage.width * 3f, noFuelImage.height * 3f
             )
         }
+    }
+
+    private fun getMapInfo(beacon: Beacon): BeaconMapInfo {
+        val nextFleetPos = Point(sector.dangerZoneCentre)
+        nextFleetPos.x += sector.getFleetAdvanceFor(game.currentBeacon)
+
+        val isNeighbour = neighbourVisSet.contains(beacon)
+        val hasLRS = game.player.hasAugment(AugmentBlueprint.LONG_RANGE_SCANNERS)
+        val alwaysShown = beacon.visited || sector.mapRevealed
+
+        return BeaconMapInfo(
+            isCurrent = beacon == game.currentBeacon,
+            hasFlagship = sector.bosses.any { it.beacon == beacon && !it.jumping },
+            willBeOvertaken = beacon.pos.distToSq(nextFleetPos) < Sector.DANGER_ZONE_RADIUS_SQUARED,
+            showBasicInfo = alwaysShown || isNeighbour,
+            showAdvInfo = alwaysShown || (isNeighbour && hasLRS),
+        )
     }
 
     /**
@@ -677,6 +696,8 @@ class JumpWindow(val game: InGameState, showSectorMap: () -> Unit, val jump: (Be
         // The leave-crew confirm box (issue #98), on top of everything.
         if (leaveCrewConfirm)
             drawLeaveCrewConfirm(g)
+        else if (hovered != null)
+            g.tooltip = beaconTooltip
     }
 
     private fun drawLeaveCrewConfirm(g: Graphics) {
