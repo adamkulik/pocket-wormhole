@@ -127,6 +127,35 @@ class Weapons(blueprint: SystemBlueprint) : MainSystem(blueprint) {
     }
 
     /**
+     * Swaps the weapons in two slots, like vanilla's drag-to-reorder on the
+     * weapons bar. This works in combat: the weapon instances move, so they
+     * keep their charge and power. Dropping onto an empty slot moves the
+     * weapon to the end, as [Ship.cargoUpdated] packs the slots.
+     */
+    fun swapWeapons(a: Int, b: Int) {
+        if (a == b)
+            return
+
+        val hardpoints = ship.hardpoints
+        // With an empty slot, the packing also shifts the weapons in between.
+        val shiftedSlots = if (hardpoints[a].weapon == null || hardpoints[b].weapon == null)
+            hardpoints.indices.toList() else listOf(a, b)
+
+        val moved = hardpoints[a].weapon
+        hardpoints[a].weapon = hardpoints[b].weapon
+        hardpoints[b].weapon = moved
+
+        // Both maps are keyed by slot, and their entries record the old slot number.
+        for (slot in shiftedSlots) {
+            selectedTargets.unTarget(slot)
+            autofireTargets.remove(slot)
+        }
+
+        // Re-runs the Zoltan power distribution, which follows the slot order.
+        ship.cargoUpdated()
+    }
+
+    /**
      * Autofire: re-target every autofire-enabled weapon at the room (or beam
      * line) it last fired at, so [TargetList.fireChargedWeapons] fires it
      * again each time it recharges. Re-adding the target also makes the
