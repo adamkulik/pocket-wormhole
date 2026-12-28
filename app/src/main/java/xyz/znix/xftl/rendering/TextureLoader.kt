@@ -59,70 +59,7 @@ object TextureLoader {
 
         // Load the texture data into a byte array
         val textureBuffer = imageData.imageBufferData
-        val buf = textureBuffer.duplicate()
-
-        // The android image loader flips its buffer after writing only the
-        // visible rows, so the view's limit can be smaller than the padded
-        // capacity; raise the limit on our duplicate so the passes below
-        // can reach the padding (the GLES upload reads the full capacity
-        // either way). No-op on desktop, where limit == capacity.
-        buf.limit(buf.capacity())
-
-        // Premultiply the RGB channels by alpha. Linear filtering averages a
-        // pixel's neighbours, and fully-transparent pixels have meaningless
-        // RGB values (the PNGs keep their colour there - some black, some
-        // the art's own colour), so filtering unpremultiplied data bleeds
-        // those colours into edges of scaled draws. Filtering premultiplied
-        // data is correct; the image shader divides the alpha back out after
-        // sampling, so 1:1 nearest draws are restored to their original
-        // values. See image_rect_frag.glsl.
-        if (hasAlpha) {
-            var off = 0
-            val size = buf.capacity()
-            while (off + 4 <= size) {
-                val a = buf.get(off + 3).toInt() and 0xFF
-                if (a != 255) {
-                    for (c in 0..2) {
-                        val v = buf.get(off + c).toInt() and 0xFF
-                        buf.put(off + c, ((v * a + 127) / 255).toByte())
-                    }
-                }
-                off += 4
-            }
-        }
-
-        // Replicate the right column and bottom row into the power-of-two
-        // padding: the padding is otherwise transparent black (the decoder
-        // only writes width x height pixels), and with linear filtering the
-        // outermost fragments of scaled draws blend with it - darkening the
-        // right/bottom edges of non-power-of-two art (eg the beacon-label
-        // pills' caps, whose rounded ends sit against the pad). Left/top
-        // edges are texture edges and already clamp cleanly. Nearest
-        // sampling never touches the padding, so 1:1 draws are unaffected.
-        run {
-            val texWidth = imageData.texWidth
-            val texHeight = imageData.texHeight
-            val bpp = if (hasAlpha) 4 else 3
-
-            if (width < texWidth) {
-                for (y in 0 until height) {
-                    val srcOff = (y * texWidth + width - 1) * bpp
-                    for (x in width until texWidth) {
-                        val dstOff = (y * texWidth + x) * bpp
-                        for (c in 0 until bpp)
-                            buf.put(dstOff + c, buf.get(srcOff + c))
-                    }
-                }
-            }
-            if (height < texHeight) {
-                val srcRow = (height - 1) * texWidth * bpp
-                for (y in height until texHeight) {
-                    val dstOff = y * texWidth * bpp
-                    for (x in 0 until texWidth * bpp)
-                        buf.put(dstOff + x, buf.get(srcRow + x))
-                }
-            }
-        }
+        prepareForFiltering(imageData, hasAlpha)
 
         // produce a texture from the byte buffer
         GL11.glTexImage2D(
@@ -151,6 +88,82 @@ object TextureLoader {
         context.register(tex)
 
         return tex
+    }
+
+    /**
+     * Rewrites the pixels in place, so that linear filtering of scaled draws
+     * does not show artefacts on the edges of the art.
+     *
+     * This works on whole rows in a [ByteArray], because single-byte access to
+     * a direct buffer is slow on Android.
+     */
+    private fun prepareForFiltering(imageData: ImageData, hasAlpha: Boolean) {
+        val width = imageData.width
+        val height = imageData.height
+        val bpp = if (hasAlpha) 4 else 3
+        val row = ByteArray(imageData.texWidth * bpp)
+
+        val buf = imageData.imageBufferData.duplicate()
+        buf.clear()
+
+        for (y in 0 until height) {
+            buf.position(y * row.size)
+            buf.get(row)
+            if (hasAlpha)
+                premultiplyAlpha(row, width)
+            replicateLastPixel(row, width, bpp)
+            buf.position(y * row.size)
+            buf.put(row)
+        }
+
+        // The row array still contains the last row of the art: replicate it
+        // into the padding below, see replicateLastPixel.
+        for (y in height until imageData.texHeight) {
+            buf.put(row)
+        }
+    }
+
+    /**
+     * Premultiply the RGB channels by alpha. Linear filtering averages a
+     * pixel's neighbours, and fully-transparent pixels have meaningless
+     * RGB values (the PNGs keep their colour there - some black, some
+     * the art's own colour), so filtering unpremultiplied data bleeds
+     * those colours into edges of scaled draws. Filtering premultiplied
+     * data is correct; the image shader divides the alpha back out after
+     * sampling, so 1:1 nearest draws are restored to their original
+     * values. See image_rect_frag.glsl.
+     */
+    private fun premultiplyAlpha(row: ByteArray, width: Int) {
+        var off = 0
+        while (off < width * 4) {
+            val a = row[off + 3].toInt() and 0xFF
+            if (a != 255) {
+                row[off] = premultiply(row[off], a)
+                row[off + 1] = premultiply(row[off + 1], a)
+                row[off + 2] = premultiply(row[off + 2], a)
+            }
+            off += 4
+        }
+    }
+
+    private fun premultiply(channel: Byte, alpha: Int): Byte {
+        return (((channel.toInt() and 0xFF) * alpha + 127) / 255).toByte()
+    }
+
+    /**
+     * Replicate the right column into the power-of-two padding: the padding
+     * is otherwise transparent black (the decoder only writes width x height
+     * pixels), and with linear filtering the outermost fragments of scaled
+     * draws blend with it - darkening the right/bottom edges of
+     * non-power-of-two art (eg the beacon-label pills' caps, whose rounded
+     * ends sit against the pad). Left/top edges are texture edges and already
+     * clamp cleanly. Nearest sampling never touches the padding, so 1:1 draws
+     * are unaffected.
+     */
+    private fun replicateLastPixel(row: ByteArray, width: Int, bpp: Int) {
+        for (i in width * bpp until row.size) {
+            row[i] = row[i - bpp]
+        }
     }
 
     fun loadImage(context: ResourceContext, imageData: ImageData): Image {
